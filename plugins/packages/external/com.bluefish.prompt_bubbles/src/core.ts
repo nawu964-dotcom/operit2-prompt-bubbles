@@ -26,6 +26,8 @@ export interface BubblesConfig {
   mode: PresentMode;
   keepPinnedFirst: boolean;
   composerLimit: number;
+  /** 点气泡后是否弹一条状态提示（5 秒后自动消失）。 */
+  showToast: boolean;
 }
 
 /** 存档根对象。 */
@@ -72,7 +74,7 @@ export const LEGACY_MODE_MAP: Record<string, PresentMode> = {
 
 /** 默认配置。 */
 export function defaultConfig(): BubblesConfig {
-  return { mode: 'page', keepPinnedFirst: true, composerLimit: 8 };
+  return { mode: 'page', keepPinnedFirst: true, composerLimit: 8, showToast: true };
 }
 
 /** 内置片段：可编辑、可删除。 */
@@ -199,6 +201,7 @@ export function normalizeData(raw: unknown): BubblesData {
       mode: migrated,
       keepPinnedFirst: rawConfig.keepPinnedFirst !== false,
       composerLimit: Number.isFinite(Number(rawConfig.composerLimit)) ? Number(rawConfig.composerLimit) : 8,
+      showToast: rawConfig.showToast !== false,
     },
   };
 }

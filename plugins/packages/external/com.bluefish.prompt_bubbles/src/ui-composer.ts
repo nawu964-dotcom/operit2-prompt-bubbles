@@ -6,7 +6,7 @@
  */
 import { BubblesData, defaultData, filterSnippets, wantsComposer } from './core';
 import { loadData } from './storage';
-import { runAction } from './actions';
+import { runAction, startNewChat } from './actions';
 import { ComposeContext } from './host';
 
 /**
@@ -53,7 +53,6 @@ function build(ctx: ComposeContext): unknown {
     colors = {};
   }
   const cPrimary = colors.primary || '#3F6FD8';
-  const cDim = colors.onSurfaceVariant || '#6B6B6B';
   const cSurface = colors.surfaceVariant || '#EEF1F8';
   const cOnSurface = colors.onSurface || '#1B1B1B';
 
@@ -71,6 +70,17 @@ function build(ctx: ComposeContext): unknown {
     []
   );
 
+  // ttl: notice auto clears after 5s
+  ctx.useEffect(
+    'composer-notice-ttl',
+    () => {
+      if (!notice) return () => undefined;
+      const timer = setTimeout(() => setNotice(''), 5000);
+      return () => clearTimeout(timer);
+    },
+    [notice]
+  );
+
   // 存档未就绪：零高度占位（不能返回 null）
   if (!data) return UI.Box({ fillMaxWidth: true, height: 0 });
 
@@ -83,13 +93,38 @@ function build(ctx: ComposeContext): unknown {
    */
   function fire(item: ReturnType<typeof filterSnippets>[number]): void {
     setNotice('');
-    runAction(item, '')
-      .then(result => setNotice(result.ok ? result.message : '失败：' + result.message))
-      .catch((cause: unknown) => setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))));
+    const toast = data ? data.config.showToast !== false : true;
+    runAction(item, '', { showToast: toast })
+      .then(result => { if (toast) setNotice(result.ok ? result.message : '失败：' + result.message); })
+      .catch((cause: unknown) => { if (toast) setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))); });
   }
 
   const limit = data.config.composerLimit > 0 ? data.config.composerLimit : 8;
   const snippets = filterSnippets(data, '', '全部', data.config).slice(0, limit);
+
+  /** 新建对话：气泡条左侧的常驻胶囊。 */
+  function newChat(): void {
+    setNotice('');
+    startNewChat()
+      .then(result => setNotice(result.ok ? result.message : '失败：' + result.message))
+      .catch((cause: unknown) => setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))));
+  }
+
+  const newChatPill = UI.Surface({
+    key: 'bar-pill-newchat',
+    containerColor: cSurface,
+    shape: { type: 'pill' },
+    onClick: newChat,
+    content: UI.Row({
+      verticalAlignment: 'center',
+      padding: { start: 10, end: 12, top: 6, bottom: 6 },
+      content: [
+        UI.Icon({ name: 'Add', size: 14, tint: cPrimary }),
+        UI.Spacer({ width: 4 }),
+        UI.Text({ text: '新对话', style: 'labelMedium', color: cPrimary }),
+      ],
+    }),
+  });
 
   const pills = snippets.map(item =>
     UI.Surface({
@@ -104,8 +139,6 @@ function build(ctx: ComposeContext): unknown {
           UI.Icon({ name: item.icon || 'ChatBubble', size: 14, tint: item.pinned ? cPrimary : cOnSurface }),
           UI.Spacer({ width: 5 }),
           UI.Text({ text: item.title, style: 'labelMedium' }),
-          UI.Spacer({ width: 5 }),
-          UI.Icon({ name: 'Mic', size: 11, tint: cDim }),
         ],
       }),
     })
@@ -116,7 +149,7 @@ function build(ctx: ComposeContext): unknown {
     UI.ScrollArea({
       axis: 'horizontal',
       weight: 1,
-      content: UI.Row({ spacing: 6, verticalAlignment: 'center', content: pills }),
+      content: UI.Row({ spacing: 6, verticalAlignment: 'center', content: [newChatPill].concat(pills) }),
     })
   );
   if (notice) {

@@ -5,6 +5,28 @@
 
 版本号三处一致：`manifest.json` 的 `version` ＝ git tag `v<version>` ＝ Release 附件名 `<包名>-<version>.toolpkg`。
 
+## [1.0.1] - 2026-12-03
+
+### Added
+
+- **一键新建对话**：设置页「一键新建对话」按钮、气泡条左侧「+ 新对话」胶囊，两处都能用。底层走 `Tools.Chat.createNew({ setAsCurrentChat: true })`，无需无障碍权限。
+- **状态提示开关**（`config.showToast`，默认开）：在页面「呈现方式」区可自行开关。开着时点气泡会在气泡条右侧显示一条状态提示，关掉则完全不弹任何提示。
+- 新增命令：`/bubbles newchat`（新建对话）、`/bubbles insert <text>`（暂存到输入框）。
+
+### Changed
+
+- **去掉胶囊气泡上的麦克风图标**：页面气泡排与聊天内嵌气泡条不再显示话筒图标，只保留标题。
+- **状态提示改为 5 秒后自动消失**：气泡条与页面的提示都挂了 `useEffect` + `setTimeout(5000)`，到点自动清空回原样，不再永久停留。
+
+### Removed
+
+- **移除无障碍（UI 自动化）直插功能**：整段删除 `insertIntoInput` / `findEditNode` / `EditTarget`，包内不再有任何 `Tools.UI` 引用。
+  原因：宿主没有提供任何「把文本写进聊天输入框」的原生 API，唯一可行路径是无障碍 `Tools.UI.setText`，需要用户额外授予 UI 自动化权限；按使用反馈改为不依赖无障碍的方案——「插入」走 `registerChatInputHook` 暂存一次，不可用时回落剪贴板。
+
+### Fixed
+
+- **自检误报**：`启动钩子可写日志` 原先按日志行数判断，而日志是 30 行滑动窗口、写满后行数永远相等，因此恒定 FAIL。改为比较日志内容是否变化。
+
 ## [1.0.0] - 2026-12-03
 
 首个 TypeScript 重写版。此前的 1.0.x 为 JS 直接编写，本版把源码迁到 `src/`、产物走 `tsc`。

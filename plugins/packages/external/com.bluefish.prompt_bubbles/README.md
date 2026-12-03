@@ -41,8 +41,8 @@
 
 从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/latest) 下载编译好的插件包：
 
-- [com.bluefish.prompt_bubbles-1.0.0.toolpkg](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.0/com.bluefish.prompt_bubbles-1.0.0.toolpkg)
-- [SHA256SUMS](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.0/SHA256SUMS)
+- [com.bluefish.prompt_bubbles-1.0.1.toolpkg](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.1/com.bluefish.prompt_bubbles-1.0.1.toolpkg)
+- [SHA256SUMS](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.1/SHA256SUMS)
 
 ## 安装
 

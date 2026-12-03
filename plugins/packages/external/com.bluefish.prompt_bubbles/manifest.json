@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.bluefish.prompt_bubbles",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api_version": "2.0.0",
   "main": "dist/com.bluefish.prompt_bubbles/main.js",
   "public_api": "src/channel-api.ts",

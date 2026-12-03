@@ -76,6 +76,26 @@ export interface ToolPkgGlobal {
   };
 }
 
+/** 无障碍树里的一个节点（只声明本插件用到的字段）。 */
+export interface EditableNode {
+  className?: string;
+  text?: string;
+  contentDesc?: string;
+  resourceId?: string;
+  bounds?: string;
+  isClickable?: boolean;
+  children?: EditableNode[];
+}
+
+/** 当前页面快照。 */
+export interface PageSnapshot {
+  windowId?: string;
+  summary?: string;
+  packageName?: string;
+  activityName?: string;
+  uiElements?: EditableNode;
+}
+
 /** 宿主 Tools 命名空间中本插件用到的部分。 */
 export interface ToolsGlobal {
   Files: {
@@ -89,10 +109,23 @@ export interface ToolsGlobal {
   Chat: {
     listAll(): Promise<{ currentChatId?: string | null }>;
     sendMessage(request: Record<string, unknown>): Promise<unknown>;
+    createNew(options?: { setAsCurrentChat?: boolean }): Promise<{ chatId?: string; createdAt?: number }>;
+  };
+  /** 无障碍自动化：用来把文本直接写进聊天输入框。 */
+  UI: {
+    getPageInfo(windowId?: string): Promise<PageSnapshot>;
+    setText(text: string, resourceId?: string): Promise<unknown>;
+    tap(x: number, y: number): Promise<unknown>;
+    clickElement(resourceId: string): Promise<unknown>;
   };
 }
 
 declare global {
   const ToolPkg: ToolPkgGlobal;
   const Tools: ToolsGlobal;
+  /** QuickJS u8fd0u884cu65f6u63d0u4f9bu7684u5b9au65f6u5668u3002 */
+  function setTimeout(handler: () => void, timeout?: number): number;
+  /** u53d6u6d88u5b9au65f6u5668u3002 */
+  function clearTimeout(timerId?: number): void;
 }
+

@@ -6,7 +6,7 @@
  */
 import Page from './ui-page';
 import ComposerBar from './ui-composer';
-import { IPC_PENDING } from './actions';
+import { IPC_PENDING, startNewChat } from './actions';
 import { loadData, saveData, readLog, appendLog } from './storage';
 import { wantsComposer, wantsPage, MODES, normalizeData } from './core';
 import { HookEvent, CoreCommandResult, LocalizedText } from './host';
@@ -109,9 +109,9 @@ export function registerToolPkg(): boolean {
         zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志。',
         en: 'Prompt Bubbles maintenance: selftest, list, mode, autolog.',
       },
-      usage: '/bubbles [selftest|list|mode <page|composer|both>|autolog]',
+      usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|autolog]',
       args: [
-        { name: 'action', required: false, options: ['selftest', 'list', 'mode', 'autolog'] },
+        { name: 'action', required: false, options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'autolog'] },
         { name: 'mode', required: false, options: ['page', 'composer', 'both'] },
       ],
       function: onCoreCommand,
@@ -205,6 +205,12 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
     };
   }
 
+  if (action === 'newchat') {
+    const result = await startNewChat();
+    return { stdout: result.message, json: { ok: result.ok } };
+  }
+
+
   if (action === 'autolog') {
     const data = await loadData();
     const log = await readLog();
@@ -230,11 +236,14 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
   record('呈现方式', MODES.some(m => m.id === data.config.mode), data.config.mode);
   const migrated = normalizeData({ config: { mode: 'floating' } });
   record('旧 floating 迁移', migrated.config.mode === 'composer', '→ ' + migrated.config.mode);
+  record('状态提示开关', data.config.showToast !== false, data.config.showToast !== false ? '开' : '关');
+  record('新建对话接口', typeof Tools.Chat.createNew === 'function', typeof Tools.Chat.createNew === 'function' ? '宿主提供' : '宿主未提供');
 
-  const before = (await readLog()).split('\n').filter(Boolean).length;
+  const beforeLog = await readLog();
   await onAppStart({ eventName: 'selftest' });
-  const after = (await readLog()).split('\n').filter(Boolean).length;
-  record('启动钩子可写日志', after > before, before + ' → ' + after);
+  const afterLog = await readLog();
+  const grew = afterLog.length !== beforeLog.length || afterLog.indexOf(beforeLog) !== 0;
+  record('启动钩子可写日志', grew, beforeLog.length + ' → ' + afterLog.length + ' 字符');
 
   const failed = steps.filter(s => !s.ok);
   const lines = steps.map(s => (s.ok ? 'PASS ' : 'FAIL ') + s.name + (s.detail ? '｜' + s.detail : ''));

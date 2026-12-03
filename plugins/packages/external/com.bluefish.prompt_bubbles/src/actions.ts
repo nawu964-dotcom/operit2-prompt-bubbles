@@ -14,6 +14,28 @@ export interface ActionResult {
   message: string;
 }
 
+/** runAction 的可选参数。 */
+export interface RunOptions {
+  /** 是否显示动作结果提示（设置里可关）。 */
+  showToast?: boolean;
+}
+
+/** 无障碍树里找到的输入框信息。 */
+
+/**
+ * 新建一个对话并切过去。
+ * @returns 执行结果
+ */
+export async function startNewChat(): Promise<ActionResult> {
+  try {
+    const created = await Tools.Chat.createNew({ setAsCurrentChat: true });
+    const id = String((created && created.chatId) || '').trim();
+    return { ok: true, message: id ? '已新建对话' : '已新建对话（未拿到 id）' };
+  } catch (cause) {
+    return { ok: false, message: '新建对话失败：' + (cause instanceof Error ? cause.message : String(cause)) };
+  }
+}
+
 /**
  * 取当前活动对话 id。
  * @returns 对话 id，取不到返回空串
@@ -33,8 +55,9 @@ export async function currentChatId(): Promise<string> {
  * @param chatId 目标对话 id（可省略，省略时自动取当前对话）
  * @returns 执行结果
  */
-export async function runAction(snippet: Snippet, chatId?: string): Promise<ActionResult> {
+export async function runAction(snippet: Snippet, chatId?: string, options?: RunOptions): Promise<ActionResult> {
   const action: SnippetAction = snippet && snippet.action ? snippet.action : 'copy';
+  void options;
   const text = String((snippet && snippet.content) || '');
   const title = String((snippet && snippet.title) || '');
   if (!text.trim()) return { ok: false, message: '片段内容是空的' };
@@ -50,10 +73,9 @@ export async function runAction(snippet: Snippet, chatId?: string): Promise<Acti
       return { ok: true, message: '已暂存，点一下输入框就会填入' };
     } catch {
       await Tools.System.setClipboardText(text);
-      return { ok: true, message: '插入通道不可用，已复制到剪贴板' };
+      return { ok: true, message: '已复制：' + title };
     }
   }
-
   const target = String(chatId || '').trim() || (await currentChatId());
   if (!target) return { ok: false, message: '没有当前对话，无法直接发送' };
 

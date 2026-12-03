@@ -25,7 +25,7 @@ import {
   ACTIONS,
 } from './core';
 import { loadData, saveData, readText } from './storage';
-import { runAction, currentChatId } from './actions';
+import { runAction, currentChatId, startNewChat } from './actions';
 import { ComposeContext } from './host';
 
 const ACTION_LABEL: Record<string, string> = { copy: '复制', insert: '插入', send: '发送' };
@@ -101,6 +101,20 @@ function build(ctx: ComposeContext): unknown {
   const [error, setError] = ctx.useState<string>('error', '');
   const [chatId, setChatId] = ctx.useState<string>('chatId', '');
 
+  // ttl: notice / error auto clear after 5s
+  ctx.useEffect(
+    'notice-ttl',
+    () => {
+      if (!notice && !error) return () => undefined;
+      const timer = setTimeout(() => {
+        setNotice('');
+        setError('');
+      }, 5000);
+      return () => clearTimeout(timer);
+    },
+    [notice, error]
+  );
+
   ctx.useEffect(
     'bootstrap',
     () => {
@@ -144,7 +158,7 @@ function build(ctx: ComposeContext): unknown {
     currentChatId()
       .then(id => {
         setChatId(id);
-        return runAction(item, id);
+        return runAction(item, id, { showToast: false });
       })
       .then(result => {
         if (result.ok) setNotice(result.message);
@@ -220,6 +234,24 @@ function build(ctx: ComposeContext): unknown {
   }
 
   /** 导出 JSON。 */
+  /** 一键新建对话并切过去。 */
+  function newChat(): void {
+    setNotice('');
+    setError('');
+    startNewChat()
+      .then(result => {
+        if (result.ok) {
+          setNotice(result.message);
+          currentChatId()
+            .then(id => setChatId(id))
+            .catch(() => setChatId(''));
+        } else {
+          setError(result.message);
+        }
+      })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
+  }
+
   function doExport(): void {
     const content = exportPayload(data);
     const saver = ctx.saveFile;
@@ -322,7 +354,6 @@ function build(ctx: ComposeContext): unknown {
             ],
           }),
           UI.Spacer({ width: 10 }),
-          UI.Icon({ name: 'Mic', size: 15, tint: cDim }),
         ],
       }),
     });
@@ -420,6 +451,36 @@ function build(ctx: ComposeContext): unknown {
               persist(updateConfig(data, { keepPinnedFirst: value }), value ? '置顶优先' : '按手工顺序排'),
           }),
           UI.Text({ text: '置顶片段排在最前', style: 'bodyMedium' }),
+        ],
+      }),
+      UI.Row({
+        spacing: 10,
+        verticalAlignment: 'center',
+        content: [
+          UI.Switch({
+            checked: data.config.showToast !== false,
+            onCheckedChange: (value: boolean) =>
+              persist(
+                updateConfig(data, { showToast: value }),
+                value ? '已开启状态提示' : '已关闭状态提示'
+              ),
+          }),
+          UI.Text({ text: '插入时直接填进聊天输入框', style: 'bodyMedium' }),
+        ],
+      }),
+      UI.Text({
+        text:
+          '开着：点气泡后在气泡条右侧显示一条状态提示，五秒后自动消失。关掉则不弹任何提示。',
+        style: 'bodySmall',
+        color: cDim,
+      }),
+      UI.Row({
+        spacing: 10,
+        verticalAlignment: 'center',
+        content: [
+          UI.Button({ text: '一键新建对话', onClick: newChat }),
+          UI.Spacer({ width: 6 }),
+          UI.Text({ text: '不用回主页去点加号', style: 'bodySmall', color: cDim }),
         ],
       }),
       UI.Text({
