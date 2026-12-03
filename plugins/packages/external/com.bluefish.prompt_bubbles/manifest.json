@@ -10,9 +10,12 @@
     "en": "Prompt Bubbles"
   },
   "description": {
-    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 插入 / 直接发送、分类、置顶、搜索与 JSON 导入导出。",
-    "en": "Save frequently used prompts as capsule bubbles and use them in one tap: inline above the chat input, or managed from a sidebar page. Copy / insert / send, with categories, pinning, search and JSON import-export."
+    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 插入 / 直接发送、一键新建对话，以及分类、置顶、搜索与 JSON 导入导出；状态提示可在设置里自行开关。",
+    "en": "Save frequently used prompts as capsule bubbles and use them in one tap: inline above the chat input, or managed from a sidebar page. Copy / insert / send, one-tap new chat, plus categories, pinning, search and JSON import-export. Optional tap toast can be toggled in settings."
   },
+  "author": [
+    "nawu964-dotcom"
+  ],
   "logo": "package_logo",
   "enabled_by_default": false,
   "installation_scope": "device",
