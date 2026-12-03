@@ -66,6 +66,7 @@ function build(ctx: ComposeContext): unknown {
       loadData()
         .then(saved => setData(saved))
         .catch(() => setData(defaultData()));
+      return () => undefined;
     },
     []
   );

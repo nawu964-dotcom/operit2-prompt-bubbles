@@ -113,6 +113,7 @@ function build(ctx: ComposeContext): unknown {
       currentChatId()
         .then(id => setChatId(id))
         .catch(() => setChatId(''));
+      return () => undefined;
     },
     []
   );
