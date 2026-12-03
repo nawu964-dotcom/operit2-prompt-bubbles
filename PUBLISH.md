@@ -28,7 +28,7 @@
 | **数据存储** | `<插件空间目录>/prompt_bubbles/data.json`（本地，不上传） |
 | **公开 API** | `src/channel-api.ts` |
 | **截图（3 张）** | `docs/screenshots/composer.png`（输入框上方气泡条）<br>`docs/screenshots/page.png`（侧边栏管理页）<br>`docs/screenshots/edit.png`（片段编辑表单） |
-| **仓库地址** | https://github.com/AAswordman/operit-prompt-bubbles |
+| **仓库地址** | https://github.com/nawu964-dotcom/operit2-prompt-bubbles |
 | **Release 附件名** | `com.bluefish.prompt_bubbles-1.0.0.toolpkg` |
 | **附件大小** | 42294 字节 |
 | **校验文件** | `SHA256SUMS`（GNU 格式） |

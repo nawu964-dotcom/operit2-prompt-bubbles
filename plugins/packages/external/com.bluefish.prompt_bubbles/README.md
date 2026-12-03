@@ -5,7 +5,7 @@
 聊天输入框上方常驻一排气泡，点一下即复制 / 插入 / 直接发送；也能从侧边栏打开管理页统一维护。
 不用每次翻聊天记录找模板，也不用反复手打长指令。
 
-> Operit2 插件 · `com.bluefish.prompt_bubbles` · MIT · **[⬇ 下载最新版](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases/latest)**
+> Operit2 插件 · `com.bluefish.prompt_bubbles` · MIT · **[⬇ 下载最新版](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/latest)**
 
 ---
 
@@ -39,10 +39,10 @@
 
 ## 下载
 
-从 [Releases](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases/latest) 下载编译好的插件包：
+从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/latest) 下载编译好的插件包：
 
-- [com.bluefish.prompt_bubbles-1.0.0.toolpkg](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases/download/v1.0.0/com.bluefish.prompt_bubbles-1.0.0.toolpkg)
-- [SHA256SUMS](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases/download/v1.0.0/SHA256SUMS)
+- [com.bluefish.prompt_bubbles-1.0.0.toolpkg](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.0/com.bluefish.prompt_bubbles-1.0.0.toolpkg)
+- [SHA256SUMS](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.0/SHA256SUMS)
 
 ## 安装
 
