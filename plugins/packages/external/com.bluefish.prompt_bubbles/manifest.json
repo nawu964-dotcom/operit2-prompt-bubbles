@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.bluefish.prompt_bubbles",
+  "version": "1.0.0",
+  "api_version": "2.0.0",
+  "main": "dist/com.bluefish.prompt_bubbles/main.js",
+  "public_api": "src/channel-api.ts",
+  "display_name": {
+    "zh": "提示词气泡",
+    "en": "Prompt Bubbles"
+  },
+  "description": {
+    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 插入 / 直接发送、分类、置顶、搜索与 JSON 导入导出。",
+    "en": "Save frequently used prompts as capsule bubbles and use them in one tap: inline above the chat input, or managed from a sidebar page. Copy / insert / send, with categories, pinning, search and JSON import-export."
+  },
+  "logo": "package_logo",
+  "enabled_by_default": false,
+  "installation_scope": "device",
+  "subpackages": [],
+  "resources": [
+    {
+      "key": "package_logo",
+      "path": "resources/logo.svg",
+      "mime": "image/svg+xml"
+    }
+  ],
+  "optional_requires": [
+    {
+      "id": "com.operit.character_cards",
+      "min_version": "0.1.0"
+    }
+  ]
+}

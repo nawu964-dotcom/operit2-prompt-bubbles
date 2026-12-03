@@ -1,0 +1,249 @@
+/**
+ * 提示词气泡 · 主入口
+ *
+ * 注册：页面路由、侧边栏与工具箱入口、聊天输入框上方气泡条、
+ *       输入插入钩子、启动钩子、/bubbles 命令。
+ */
+import Page from './ui-page';
+import ComposerBar from './ui-composer';
+import { IPC_PENDING } from './actions';
+import { loadData, saveData, readLog, appendLog } from './storage';
+import { wantsComposer, wantsPage, MODES, normalizeData } from './core';
+import { HookEvent, CoreCommandResult, LocalizedText } from './host';
+
+const PAGE_ROUTE = 'toolpkg:com.bluefish.prompt_bubbles:ui:page';
+const TITLE: LocalizedText = { zh: '提示词气泡', en: 'Prompt Bubbles' };
+
+/** 待插入文本：页面点「插入」时经 IPC 写进来，下一次输入变化时消费。 */
+let pendingText = '';
+
+/**
+ * 注册 IPC 处理器（宿主不支持时静默跳过）。
+ * @param channel 频道名
+ * @param handler 处理函数
+ */
+function safeIpc(channel: string, handler: (payload?: Record<string, unknown>) => unknown): void {
+  try {
+    ToolPkg.ipc.on(channel, handler);
+  } catch {
+    /* 没有 ipc 的宿主：插入动作会走剪贴板兜底 */
+  }
+}
+
+/**
+ * 插件注册入口，由宿主调用。
+ * @returns 是否注册成功
+ */
+export function registerToolPkg(): boolean {
+  ToolPkg.registerUiRoute({
+    id: 'page',
+    route: PAGE_ROUTE,
+    runtime: 'compose_dsl',
+    screen: Page,
+    keepAlive: true,
+    title: TITLE,
+  });
+
+  ToolPkg.registerNavigationEntry({
+    id: 'prompt_bubbles_sidebar',
+    route: PAGE_ROUTE,
+    surface: 'main_sidebar_plugins',
+    title: TITLE,
+    icon: 'ChatBubble',
+    order: 23,
+  });
+
+  ToolPkg.registerNavigationEntry({
+    id: 'prompt_bubbles_toolbox',
+    route: PAGE_ROUTE,
+    surface: 'toolbox',
+    title: TITLE,
+    icon: 'ChatBubble',
+    order: 23,
+  });
+
+  try {
+    ToolPkg.registerChatComposerSlot({
+      id: 'prompt_bubbles_composer',
+      slot: 'above_input',
+      screen: ComposerBar,
+      order: 10,
+      keepAlive: true,
+    });
+  } catch {
+    /* 不支持 composer slot 的宿主：页面形态照常可用 */
+  }
+
+  safeIpc(IPC_PENDING, (payload?: Record<string, unknown>) => {
+    pendingText = String((payload && payload.text) || '');
+    return { ok: true, length: pendingText.length };
+  });
+
+  try {
+    ToolPkg.registerChatInputHook({ id: 'prompt_bubbles_insert', function: onChatInput });
+  } catch {
+    /* 不支持输入钩子时插入回落为复制 */
+  }
+
+  try {
+    ToolPkg.registerAppLifecycleHook({
+      id: 'prompt_bubbles_startup',
+      event: 'application_on_create',
+      function: onAppStart,
+    });
+    ToolPkg.registerAppLifecycleHook({
+      id: 'prompt_bubbles_startup_fg',
+      event: 'application_on_foreground',
+      function: onAppStart,
+    });
+  } catch {
+    /* 生命周期钩子非必需 */
+  }
+
+  try {
+    ToolPkg.registerCoreCommand({
+      id: 'prompt_bubbles_cmd',
+      name: 'bubbles',
+      title: TITLE,
+      description: {
+        zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志。',
+        en: 'Prompt Bubbles maintenance: selftest, list, mode, autolog.',
+      },
+      usage: '/bubbles [selftest|list|mode <page|composer|both>|autolog]',
+      args: [
+        { name: 'action', required: false, options: ['selftest', 'list', 'mode', 'autolog'] },
+        { name: 'mode', required: false, options: ['page', 'composer', 'both'] },
+      ],
+      function: onCoreCommand,
+    });
+  } catch {
+    /* 不支持核心命令不影响主体 */
+  }
+
+  return true;
+}
+
+/**
+ * 输入框变化钩子：把暂存片段填入，只消费一次。
+ * @param event 钩子事件
+ * @returns 替换指令或 null
+ */
+export function onChatInput(event: HookEvent): unknown {
+  if (!pendingText) return null;
+  if (!event || event.eventName !== 'input_changed') return null;
+  const payload = (event.eventPayload || {}) as Record<string, unknown>;
+  if (payload.isProcessing === true) return null;
+  const typed = String(payload.text || '');
+  const text = typed ? typed + '\n' + pendingText : pendingText;
+  pendingText = '';
+  return { action: 'Replace', text };
+}
+
+/**
+ * 启动钩子：记录当前呈现方式，用于验证「开软件自启」。
+ * @param event 钩子事件
+ * @returns 结果
+ */
+export async function onAppStart(event: HookEvent): Promise<{ ok: boolean; mode?: string; reason?: string }> {
+  const eventName = (event && event.eventName) || 'unknown';
+  const trace: string[] = [];
+  try {
+    const data = await loadData();
+    trace.push('mode=' + data.config.mode);
+    trace.push('snippets=' + data.snippets.length);
+    trace.push('composer=' + (wantsComposer(data.config) ? 'on' : 'off'));
+    trace.push('page=' + (wantsPage(data.config) ? 'on' : 'off'));
+    await appendLog(new Date().toISOString() + '  ' + eventName + '  ok  ' + trace.join(' '));
+    return { ok: true, mode: data.config.mode };
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    trace.push('error=' + message);
+    await appendLog(new Date().toISOString() + '  ' + eventName + '  error  ' + trace.join(' '));
+    return { ok: false, reason: message };
+  }
+}
+
+/**
+ * /bubbles 命令处理。
+ * @param event 命令事件
+ * @returns stdout / stderr / json
+ */
+export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult> {
+  const payload = (event && event.eventPayload) || {};
+  const argv: string[] = Array.isArray(payload.args) ? (payload.args as unknown[]).map(String) : [];
+  const action = (argv[0] || 'selftest').trim() || 'selftest';
+
+  if (action === 'list') {
+    const data = await loadData();
+    const lines = data.snippets.map(
+      (item, index) => index + 1 + '. ' + item.title + '  [' + item.action + (item.pinned ? ' · 置顶' : '') + ']'
+    );
+    lines.push(
+      '呈现方式：' + data.config.mode +
+      '（页面 ' + (wantsPage(data.config) ? '开' : '关') +
+      ' / 内嵌 ' + (wantsComposer(data.config) ? '开' : '关') + '）'
+    );
+    return { stdout: lines.join('\n'), json: { ok: true, mode: data.config.mode, count: data.snippets.length } };
+  }
+
+  if (action === 'mode') {
+    const want = String(argv[1] || '').trim();
+    if (!MODES.some(m => m.id === want)) {
+      return { stderr: '用法：/bubbles mode <page|composer|both>', json: { ok: false } };
+    }
+    const before = await loadData();
+    before.config.mode = want as (typeof MODES)[number]['id'];
+    await saveData(before);
+    const after = await loadData();
+    return {
+      stdout:
+        '切换前：' + before.config.mode + '\n' +
+        '切换后：' + after.config.mode + '（回读一致：' + (after.config.mode === want) + '）\n' +
+        '页面入口=' + (wantsPage(after.config) ? '开' : '关') +
+        '｜聊天内嵌=' + (wantsComposer(after.config) ? '开' : '关'),
+      json: { ok: after.config.mode === want, mode: after.config.mode },
+    };
+  }
+
+  if (action === 'autolog') {
+    const data = await loadData();
+    const log = await readLog();
+    return {
+      stdout:
+        '当前呈现方式 = ' + data.config.mode + '\n' +
+        (log ? log.trim() : '（还没有记录：启动钩子没被调用）'),
+      json: { ok: true, mode: data.config.mode, log },
+    };
+  }
+
+  // selftest
+  const steps: { name: string; ok: boolean; detail: string }[] = [];
+  const record = (name: string, ok: boolean, detail = ''): void => {
+    steps.push({ name, ok: !!ok, detail: String(detail) });
+  };
+
+  const data = await loadData();
+  record('读存档', Array.isArray(data.snippets), '片段 ' + data.snippets.length + ' 条');
+  await saveData(data);
+  const again = await loadData();
+  record('存档往返', again.snippets.length === data.snippets.length, again.snippets.length + ' 条');
+  record('呈现方式', MODES.some(m => m.id === data.config.mode), data.config.mode);
+  const migrated = normalizeData({ config: { mode: 'floating' } });
+  record('旧 floating 迁移', migrated.config.mode === 'composer', '→ ' + migrated.config.mode);
+
+  const before = (await readLog()).split('\n').filter(Boolean).length;
+  await onAppStart({ eventName: 'selftest' });
+  const after = (await readLog()).split('\n').filter(Boolean).length;
+  record('启动钩子可写日志', after > before, before + ' → ' + after);
+
+  const failed = steps.filter(s => !s.ok);
+  const lines = steps.map(s => (s.ok ? 'PASS ' : 'FAIL ') + s.name + (s.detail ? '｜' + s.detail : ''));
+  lines.push('——');
+  lines.push((failed.length ? '有失败 ' : '全部通过 ') + (steps.length - failed.length) + '/' + steps.length);
+
+  return {
+    stdout: lines.join('\n'),
+    stderr: failed.map(s => s.name + '：' + s.detail).join('\n'),
+    json: { ok: failed.length === 0, passed: steps.length - failed.length, total: steps.length, steps },
+  };
+}

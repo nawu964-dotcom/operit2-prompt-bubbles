@@ -1,0 +1,27 @@
+# 构建产物（不提交）
+dist/
+dist-test/
+dist-out/
+*.toolpkg
+*.js.map
+
+# 依赖
+node_modules/
+package-lock.json
+
+# 打包脚本与临时目录
+_build/
+_build/**
+tmp/
+*.tmp
+*.bak
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# 日志
+*.log
