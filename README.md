@@ -1,4 +1,4 @@
-# operit-prompt-bubbles
+# operit2-prompt-bubbles
 
 Operit2 插件 monorepo：把常用提示词存成气泡，点一下就用。
 
