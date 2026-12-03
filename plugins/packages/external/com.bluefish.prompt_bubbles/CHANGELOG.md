@@ -40,4 +40,4 @@
 
 - 删除系统悬浮窗形态（`ui/bubble.ui.js` 及全部悬浮窗 API 调用）。
 
-[1.0.0]: https://github.com/AAswordman/operit-prompt-bubbles/releases/tag/v1.0.0
+[1.0.0]: https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases/tag/v1.0.0

@@ -39,7 +39,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/AAswordman/operit-prompt-bubbles/releases) 下载 `com.bluefish.prompt_bubbles-1.0.0.toolpkg`。
+1. 从 [Releases](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases) 下载 `com.bluefish.prompt_bubbles-1.0.0.toolpkg`。
 2. Operit → 插件管理 → 导入包 → 选择该文件。
 3. 启用后侧边栏与工具箱会出现「提示词气泡」入口（没出现就重启一次 Operit）。
 
