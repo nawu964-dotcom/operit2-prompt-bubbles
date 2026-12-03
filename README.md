@@ -2,6 +2,12 @@
 
 Operit2 插件 monorepo：把常用提示词存成气泡，点一下就用。
 
+## 下载
+
+- [com.bluefish.prompt_bubbles-1.0.0.toolpkg](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases/download/v1.0.0/com.bluefish.prompt_bubbles-1.0.0.toolpkg)
+- [SHA256SUMS](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases/download/v1.0.0/SHA256SUMS)
+- 全部版本：[Releases](https://github.com/nawu964-dotcom/operit-prompt-bubbles/releases)
+
 ## 结构
 
 ```
