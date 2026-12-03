@@ -19,7 +19,10 @@
 
 | 聊天内嵌气泡条 | 管理页面 | 片段编辑 |
 | --- | --- | --- |
-| ![composer](docs/screenshots/composer.png) | ![page](docs/screenshots/page.png) | ![edit](docs/screenshots/edit.png) |
+| 管理页面 | 片段编辑 |
+| ![page](docs/screenshots/page.png) | ![edit](docs/screenshots/edit.png) |
+
+<!-- 聊天内嵌气泡条截图待补：docs/screenshots/composer.png -->
 
 <!-- 截图说明：三张图分别对应「输入框上方那排气泡」「侧边栏管理页」「新增/编辑片段表单」 -->
 
