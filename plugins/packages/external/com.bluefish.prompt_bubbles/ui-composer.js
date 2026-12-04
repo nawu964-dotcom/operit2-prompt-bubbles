@@ -181,7 +181,7 @@ function build(ctx) {
                 spacing: 8,
                 content: [
                     UI.Text({ text: '✨ 告诉我你想让它干什么', style: 'labelMedium', color: cOnSurface }),
-                    UI.Input({
+                    UI.TextField({
                         key: 'bar-ai-input',
                         value: aiWant,
                         placeholder: '例：帮我看代码有什么问题',
