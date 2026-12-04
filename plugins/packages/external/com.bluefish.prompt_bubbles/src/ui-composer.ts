@@ -4,8 +4,8 @@
  * 硬性约束：composer 槽必须返回节点，返回 null 会报
  * "compose render must return a node"；不需要显示时返回零高度 Box。
  */
-import { BubblesData, defaultData, filterSnippets, wantsComposer } from './core';
-import { loadData, writeDraft } from './storage';
+import { BubblesData, defaultData, filterSnippets, wantsComposer , upsertSnippet, emptySnippet } from './core';
+import { loadData, saveData, writeDraft } from './storage';
 import { runAction, startNewChat } from './actions';
 import { ComposeContext } from './host';
 import { readContext, callModel, pickFunctionType, splitTitle, SYSTEM_WRITE } from './ai';
@@ -174,6 +174,41 @@ function build(ctx: ComposeContext): unknown {
       .catch(() => setNotice('保存失败，请手动复制'));
   }
 
+  /** 把生成结果复制到剪贴板。 */
+  function copyDraft(): void {
+    if (!aiDraft) return;
+    const text = aiDraft.content || aiDraft.title;
+    Tools.System.setClipboardText(text)
+      .then(() => setNotice('已复制到剪贴板'))
+      .catch(() => setNotice('复制失败'));
+  }
+
+  /**
+   * 直接存成一条气泡片段（不过页面）。
+   */
+  function saveDraft(): void {
+    if (!aiDraft) return;
+    loadData()
+      .then(current => {
+        const blank = emptySnippet();
+        const next = upsertSnippet(current, {
+          ...blank,
+          title: aiDraft.title,
+          content: aiDraft.content,
+          category: 'AI 生成',
+        });
+        return saveData(next).then(() => next);
+      })
+      .then(next => {
+        setData(next);
+        setAiDraft(null);
+        setNotice('已存入气泡：' + next.snippets.length + ' 条');
+      })
+      .catch((cause: unknown) => {
+        setNotice('保存失败：' + (cause instanceof Error ? cause.message : String(cause)));
+      });
+  }
+
   /** ✨ 帮我写气泡（常驻，可在设置里关掉）。 */
   const aiPill = UI.Surface({
     key: 'bar-pill-ai',
@@ -244,9 +279,14 @@ function build(ctx: ComposeContext): unknown {
             UI.Row({
               spacing: 8,
               content: [
+                UI.Button({ text: '保存到侧边栏', onClick: saveDraft }),
+                UI.Button({ text: '复制到剪贴板', onClick: copyDraft }),
                 UI.Button({ text: '编辑后保存', onClick: editDraft }),
-                UI.Button({ text: '丢弃', onClick: () => setAiDraft(null) }),
               ],
+            }),
+            UI.Row({
+              spacing: 8,
+              content: [UI.Button({ text: '丢弃', onClick: () => setAiDraft(null) })],
             }),
           ],
         }),
