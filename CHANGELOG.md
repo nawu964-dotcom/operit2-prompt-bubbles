@@ -2,6 +2,34 @@
 
 版本号与 `prompt_bubbles/manifest.json` 的 `version` / `version_name` 保持一致。
 
+## 1.1.0 — 2026-12-04
+
+**新增 AI 辅助：「帮我写」与批量优化。**
+
+### 新增
+
+- **「帮我写」气泡**：气泡条最右侧常驻。输入一句需求，会参考当前对话最近 N 条消息生成提示词。生成结果不直接入库，而是预填到编辑表单。
+- **批量优化**：页面设置区「AI 辅助」一节。逐条对比确认，不自动覆盖。
+- 新增 `/bubbles aitest`：真机测一次模型调用。
+
+### 实现约束
+
+- 调 `Tools.Chat.call({ functionType, turns, recordTokenUsage })`，**不写入聊天记录**。
+- `turns[].kind` 只能用大写 `SYSTEM` / `USER` / `ASSISTANT`。
+- 宿主**不支持指定 modelId**，只能选 `functionType`。所以「用本窗口模型」是近似：先从当前对话消息读 `modelName` / `provider`，再选功能位。
+- 实测发现对话模型为 `deepseek-v4.1-flash`，与功能位配置的 `deepseek-v4-flash` 不同——说明「读对话探测模型」这一步是必要的。
+- `finishReason === 'tool_call'` 视为失败。
+
+### 修复
+
+- composer 注册失败不再静默：之前是空 `catch`，气泡条注册失败时毫无痕迹。现在写进 `startup.log`。
+
+### 已验证
+
+- `tsc -p tsconfig.json` 零错误（安装了 typescript 5）。
+- 真机 `aitest`：探测到 `deepseek-v4.1-flash`，功能位 `TITLE_GENERATION`，**调用成功**，输出正常提示词。
+- `/bubbles selftest` 7/7 通过，日志中无 `register composer error`。
+
 ## 1.0.5 — 2026-12-04
 
 **修复「开应用自启失效」。**
