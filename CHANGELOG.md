@@ -2,6 +2,19 @@
 
 版本号与 `prompt_bubbles/manifest.json` 的 `version` / `version_name` 保持一致。
 
+## 1.1.1 — 2026-12-04
+
+### 修复
+
+- **点「帮我写」报 `FormatException: Unknown Compose node`**：生成面板用了 `UI.Input`，而宿主 Compose DSL **根本没有 `Input` 这个组件**（只有 `TextField`）。已改为 `UI.TextField`。
+- 核对了源码里全部 16 个 `UI.*` 组件，逐个对照 `compose-dsl.d.ts` 与 `compose-dsl.material3.generated.d.ts`，现均存在。
+
+### 已验证
+
+- `tsc` 零错误；`grep -c 'UI.Input' ui-composer.js` = 0。
+- 自启已用户真机确认成功（1.1.0）。
+- `/bubbles selftest` 7/7 通过。
+
 ## 1.1.0 — 2026-12-04
 
 **新增 AI 辅助：「帮我写」与批量优化。**
