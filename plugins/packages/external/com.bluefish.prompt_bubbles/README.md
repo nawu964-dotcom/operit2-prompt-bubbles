@@ -5,7 +5,7 @@
 聊天输入框上方常驻一排气泡，点一下即复制 / 插入 / 直接发送；也能从侧边栏打开管理页统一维护。
 不用每次翻聊天记录找模板，也不用反复手打长指令。
 
-> Operit2 插件 · `com.bluefish.prompt_bubbles` · MIT · **[⬇ 下载最新版](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/latest)**
+> Operit2 插件 · `com.bluefish.prompt_bubbles` · MIT
 
 ---
 
@@ -19,10 +19,7 @@
 
 | 聊天内嵌气泡条 | 管理页面 | 片段编辑 |
 | --- | --- | --- |
-| 管理页面 | 片段编辑 |
-| ![page](docs/screenshots/page.png) | ![edit](docs/screenshots/edit.png) |
-
-<!-- 聊天内嵌气泡条截图待补：docs/screenshots/composer.png -->
+| ![composer](docs/screenshots/composer.png) | ![page](docs/screenshots/page.png) | ![edit](docs/screenshots/edit.png) |
 
 <!-- 截图说明：三张图分别对应「输入框上方那排气泡」「侧边栏管理页」「新增/编辑片段表单」 -->
 
@@ -37,16 +34,9 @@
 - **内置片段**：交接文档模板、长排查指令、角色卡规矩、继续上一轮、三句话总结，可编辑可删除，也能一键补回。
 - **导入导出 JSON**：带 `format` / `version` 字段，可直接分享片段包；导入按标题去重合并，同 `id` 覆盖。
 
-## 下载
-
-从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/latest) 下载编译好的插件包：
-
-- [com.bluefish.prompt_bubbles-1.0.3.toolpkg](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.3/com.bluefish.prompt_bubbles-1.0.3.toolpkg)
-- [SHA256SUMS](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.3/SHA256SUMS)
-
 ## 安装
 
-1. 下载上面的 `.toolpkg` 文件。
+1. 从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.0.4/com.bluefish.prompt_bubbles-1.0.4.toolpkg) 下载 `com.bluefish.prompt_bubbles-1.0.4.toolpkg`。
 2. Operit → 插件管理 → 导入包 → 选择该文件。
 3. 启用后侧边栏与工具箱会出现「提示词气泡」入口（没出现就重启一次 Operit）。
 
@@ -55,8 +45,6 @@
 ```bash
 sha256sum -c SHA256SUMS
 ```
-
-也可以在 Operit 插件库里搜「提示词气泡」直接安装（已提交，审核中）。
 
 ## 配置
 
