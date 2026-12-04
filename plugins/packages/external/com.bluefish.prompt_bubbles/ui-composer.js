@@ -150,10 +150,17 @@ function build(ctx) {
     function editDraft() {
         if (!aiDraft)
             return;
-        ToolPkg.ipc
-            .call('prompt_bubbles.draft', { title: aiDraft.title, content: aiDraft.content })
-            .then(() => setNotice('已送到页面，打开气泡页面编辑保存'))
-            .catch(() => setNotice('送到页面失败，请手动复制'));
+        const payload = { title: aiDraft.title, content: aiDraft.content };
+        (0, storage_1.writeDraft)(payload)
+            .then(ok => {
+            if (!ok) {
+                setNotice('保存失败，请手动复制');
+                return;
+            }
+            setAiDraft(null);
+            setNotice('已存入草稿。点侧边栏「提示词气泡」，页面会自动弹出编辑表单');
+        })
+            .catch(() => setNotice('保存失败，请手动复制'));
     }
     /** ✨ 帮我写气泡（常驻，可在设置里关掉）。 */
     const aiPill = UI.Surface({
