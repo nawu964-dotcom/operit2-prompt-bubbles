@@ -5,6 +5,33 @@
 
 版本号三处一致：`manifest.json` 的 `version` ＝ git tag `v<version>` ＝ Release 附件名 `<包名>-<version>.toolpkg`。
 
+## [1.1.0] - 2026-12-04
+
+新增 AI 辅助功能。
+
+### Added
+
+- **「帮我写」气泡**：气泡条最右侧常驻一个 `✨ 帮我写`。点开输入一句需求，会参考当前对话最近 N 条消息，生成一条提示词。生成结果不会直接入库，而是预填到编辑表单，改完再保存。
+- **批量优化**：页面设置区新增「✨ AI 辅助」一节。支持总开关、参考对话条数（5 / 10 / 20）、以及逐条对比确认的批量优化。
+- 新增 `/bubbles aitest`：真机测一次模型调用，打印探测到的模型、功能位、上下文条数与输出。
+- 新增配置 `aiEnabled`（默认 true）与 `aiContextLimit`（默认 10，范围 3–30）。
+
+### 实现约束（已核实）
+
+- 调用宿主 `Tools.Chat.call({ functionType, turns, recordTokenUsage })`，**不写入聊天记录**。
+- `turns[].kind` 只能用大写 `SYSTEM` / `USER` / `ASSISTANT`。
+- 宿主**不支持指定 modelId**，只能选 `functionType`。所以「用本窗口模型」是近似实现：先从当前对话消息里读 `modelName` / `provider`，再选一个功能位。
+- `recordTokenUsage: false`，不污染用户用量统计。
+- `finishReason === 'tool_call'` 视为失败，不把工具调用内容当正文。
+
+### Fixed
+
+- **composer 注册失败不再静默**：之前 `registerChatComposerSlot` 外面是空 `catch`，气泡条注册失败时完全无痕迹，只能看到「开软件气泡条不出现」。现在会把错误写进 `startup.log`，方便定位自启问题。
+
+### Verified
+
+- `/tmp/tsc` 安装 typescript 5 后 `tsc -p tsconfig.json` **零错误**（之前手写 JS 是不得已）。
+
 ## [1.0.5] - 2026-12-04
 
 修复「开应用自启失效」。
