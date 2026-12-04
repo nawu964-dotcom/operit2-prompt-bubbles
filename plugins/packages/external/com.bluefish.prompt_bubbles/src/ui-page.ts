@@ -256,8 +256,9 @@ function build(ctx: ComposeContext): unknown {
     const content = exportPayload(data);
     const saver = ctx.saveFile;
     if (!saver) {
-      setError('宿主不支持保存文件，已改为复制到剪贴板');
-      ToolPkg.ipc.call('prompt_bubbles.copy_json', { content }).catch(() => undefined);
+      Tools.System.setClipboardText(content)
+        .then(() => setNotice('宿主不支持保存文件，已复制 JSON 到剪贴板'))
+        .catch(() => setError('导出失败：无法保存文件，剪贴板也不可用'));
       return;
     }
     saver({
@@ -465,7 +466,7 @@ function build(ctx: ComposeContext): unknown {
                 value ? '已开启状态提示' : '已关闭状态提示'
               ),
           }),
-          UI.Text({ text: '插入时直接填进聊天输入框', style: 'bodyMedium' }),
+          UI.Text({ text: '点气泡后显示状态提示', style: 'bodyMedium' }),
         ],
       }),
       UI.Text({
