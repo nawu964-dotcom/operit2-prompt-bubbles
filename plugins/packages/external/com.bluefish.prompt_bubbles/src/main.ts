@@ -7,7 +7,7 @@
 import Page from './ui-page';
 import ComposerBar from './ui-composer';
 import { IPC_PENDING, startNewChat } from './actions';
-import { loadData, saveData, readLog, appendLog } from './storage';
+import { loadData, saveData, readLog, appendLog, readText, resolveDir } from './storage';
 import { wantsComposer, wantsPage, MODES, normalizeData } from './core';
 import { HookEvent, CoreCommandResult, LocalizedText } from './host';
 
@@ -140,21 +140,58 @@ export function onChatInput(event: HookEvent): unknown {
 }
 
 /**
- * 启动钩子：记录当前呈现方式，用于验证「开软件自启」。
+ * 启动钩子：真正做「自启」该做的事，不只写日志。
+ *
+ * 旧实现只把配置写进 startup.log 就返回，所以日志里有
+ * application_on_create 成功、界面上却什么都没发生——这就是自启失效的根因。
+ *
+ * 现在的做法：
+ * 1. 读取原始存档文本，与 normalizeData 归一化后的结果比对；
+ *    若发生迁移（旧值 floating、非法值、字段缺失），把归一化结果回写磁盘。
+ *    注意：不能只靠判断 normalizeData 的输出——它读时就会静默修正，
+ *    所以必须比对「原始值」与「归一化值」才能知道是否真的需要回写。
+ * 2. 预热存档，避免启动后首次渲染再等一次 IO。
+ * 3. 把真实动作结果写进日志，供 /bubbles autolog 核对。
+ *
  * @param event 钩子事件
  * @returns 结果
  */
-export async function onAppStart(event: HookEvent): Promise<{ ok: boolean; mode?: string; reason?: string }> {
+export async function onAppStart(event: HookEvent): Promise<{ ok: boolean; mode?: string; migrated?: boolean; reason?: string }> {
   const eventName = (event && event.eventName) || 'unknown';
   const trace: string[] = [];
+  let migrated = false;
   try {
+    const dir = await resolveDir();
+    let rawMode = '';
+    try {
+      const rawText = (await readText(dir + '/data.json')).trim();
+      if (rawText) {
+        const parsed = JSON.parse(rawText) as { config?: { mode?: unknown } };
+        rawMode = String((parsed.config && parsed.config.mode) || '');
+      }
+    } catch {
+      rawMode = '';
+    }
+
     const data = await loadData();
-    trace.push('mode=' + data.config.mode);
+    const nextMode = data.config.mode;
+
+    // 原始值与归一化值不一致 -> 发生迁移，回写磁盘
+    if (rawMode !== nextMode) {
+      await saveData(data);
+      migrated = true;
+      trace.push('mode迁移:' + (rawMode || '(空)') + '->' + nextMode);
+    }
+
+    trace.push('mode=' + nextMode);
     trace.push('snippets=' + data.snippets.length);
     trace.push('composer=' + (wantsComposer(data.config) ? 'on' : 'off'));
     trace.push('page=' + (wantsPage(data.config) ? 'on' : 'off'));
-    await appendLog(new Date().toISOString() + '  ' + eventName + '  ok  ' + trace.join(' '));
-    return { ok: true, mode: data.config.mode };
+
+    await appendLog(
+      new Date().toISOString() + '  ' + eventName + '  ok  ' + trace.join(' ') + (migrated ? '  migrated' : '')
+    );
+    return { ok: true, mode: nextMode, migrated };
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     trace.push('error=' + message);
@@ -162,7 +199,6 @@ export async function onAppStart(event: HookEvent): Promise<{ ok: boolean; mode?
     return { ok: false, reason: message };
   }
 }
-
 /**
  * /bubbles 命令处理。
  * @param event 命令事件
