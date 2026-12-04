@@ -26,6 +26,7 @@ import {
 } from './core';
 import { loadData, saveData, readText } from './storage';
 import { runAction, currentChatId, startNewChat } from './actions';
+import { readContext, callModel, pickFunctionType, SYSTEM_OPTIMIZE } from './ai';
 import { ComposeContext } from './host';
 
 const ACTION_LABEL: Record<string, string> = { copy: '复制', insert: '插入', send: '发送' };
@@ -100,6 +101,10 @@ function build(ctx: ComposeContext): unknown {
   const [notice, setNotice] = ctx.useState<string>('notice', '');
   const [error, setError] = ctx.useState<string>('error', '');
   const [chatId, setChatId] = ctx.useState<string>('chatId', '');
+  const [optBusy, setOptBusy] = ctx.useState<boolean>('optBusy', false);
+  const [optQueue, setOptQueue] = ctx.useState<string[]>('optQueue', []);
+  const [optCurrent, setOptCurrent] = ctx.useState<{ id: string; before: string; after: string } | null>('optCurrent', null);
+  const [optDone, setOptDone] = ctx.useState<number>('optDone', 0);
 
   // ttl: notice / error auto clear after 5s
   ctx.useEffect(
@@ -128,6 +133,43 @@ function build(ctx: ComposeContext): unknown {
         .then(id => setChatId(id))
         .catch(() => setChatId(''));
       return () => undefined;
+    },
+    []
+  );
+
+  // 气泡条把 AI 生成的草稿丢过来：预填编辑表单，不自动入库。
+  // 页面可能已打开，所以用轮询拉取（取一次就清）。
+  ctx.useEffect(
+    'draft-poll',
+    () => {
+      let stopped = false;
+      const tick = (): void => {
+        if (stopped) return;
+        try {
+          ToolPkg.ipc
+            .call('prompt_bubbles.take_draft', {})
+            .then((raw: unknown) => {
+              const box = raw as { draft?: { title?: string; content?: string } | null } | null;
+              const draft = box && box.draft;
+              if (!draft || typeof draft !== 'object') return;
+              const title = String(draft.title || '').trim();
+              const content = String(draft.content || '').trim();
+              if (!title && !content) return;
+              const blank = emptySnippet();
+              setForm({ ...blank, title: title, content: content });
+              setEditing('new');
+              setNotice('AI 已生成，改完再保存');
+            })
+            .catch(() => undefined);
+        } catch {
+          /* 宿主无 ipc 时静默跳过 */
+        }
+      };
+      const timer = setInterval(tick, 1500);
+      return () => {
+        stopped = true;
+        clearInterval(timer);
+      };
     },
     []
   );
@@ -169,8 +211,95 @@ function build(ctx: ComposeContext): unknown {
       });
   }
 
+  /**
+   * 开始批量优化：把全部片段加入队列，逐条处理。
+   */
+  function startOptimize(): void {
+    if (!data || optBusy) return;
+    const ids = data.snippets.map(item => item.id);
+    if (!ids.length) {
+      setError('没有可优化的片段');
+      return;
+    }
+    setError('');
+    setNotice('');
+    setOptDone(0);
+    setOptCurrent(null);
+    setOptQueue(ids);
+    setOptBusy(true);
+    void runNextOptimize(ids, 0);
+  }
+
+  /**
+   * 处理队列中的下一条。
+   * @param ids 全部片段 id
+   * @param index 当前下标
+   */
+  async function runNextOptimize(ids: string[], index: number): Promise<void> {
+    if (index >= ids.length) {
+      setOptBusy(false);
+      setOptQueue([]);
+      setOptCurrent(null);
+      setNotice('批量优化已走完，已采用 ' + index + ' 条中的确认项');
+      return;
+    }
+    const target = data ? data.snippets.find(item => item.id === ids[index]) : undefined;
+    if (!target) {
+      await runNextOptimize(ids, index + 1);
+      return;
+    }
+    const ctxInfo = await readContext(3);
+    const fnType = pickFunctionType(ctxInfo.modelName);
+    const result = await callModel(SYSTEM_OPTIMIZE, target.content, fnType);
+    if (!result.ok) {
+      setError('第 ' + (index + 1) + ' 条失败：' + (result.reason || '未知'));
+      setOptBusy(false);
+      setOptQueue([]);
+      return;
+    }
+    setOptCurrent({ id: target.id, before: target.content, after: result.text });
+  }
+
+  /**
+   * 采用当前优化结果。
+   */
+  function acceptOptimize(): void {
+    if (!optCurrent || !data) return;
+    const target = data.snippets.find(item => item.id === optCurrent.id);
+    if (target) {
+      const next = upsertSnippet(data, { ...target, content: optCurrent.after });
+      persist(next, '已采用：' + target.title);
+      setOptDone(optDone + 1);
+    }
+    nextOptimize();
+  }
+
+  /**
+   * 跳过当前一条。
+   */
+  function skipOptimize(): void {
+    nextOptimize();
+  }
+
+  /** 前进一步。 */
+  function nextOptimize(): void {
+    const rest = optQueue.slice(1);
+    setOptCurrent(null);
+    setOptQueue(rest);
+    if (!rest.length) {
+      setOptBusy(false);
+      setNotice('批量优化已结束');
+      return;
+    }
+    const ids = data ? data.snippets.map(item => item.id) : [];
+    const nextId = rest[0];
+    const at = ids.indexOf(nextId);
+    void runNextOptimize(ids, at >= 0 ? at : 0);
+  }
+
   /** 新建片段。 */
   function startCreate(): void {
+
     setEditing('new');
     setForm(emptySnippet());
     setError('');
@@ -490,6 +619,66 @@ function build(ctx: ComposeContext): unknown {
           '｜聊天内嵌 ' + (wantsComposer(data.config) ? '开' : '关'),
         style: 'bodySmall',
         color: cPrimary,
+      }),
+    ])
+  );
+
+  // AI 辅助
+  blocks.push(
+    section('✨ AI 辅助', [
+      UI.Row({
+        spacing: 10,
+        verticalAlignment: 'center',
+        content: [
+          UI.Switch({
+            checked: data.config.aiEnabled !== false,
+            onCheckedChange: (value: boolean) =>
+              persist(updateConfig(data, { aiEnabled: value }), value ? '已开启 AI' : '已关闭 AI'),
+          }),
+          UI.Text({ text: '启用 AI（气泡条上的「帮我写」）', style: 'bodyMedium' }),
+        ],
+      }),
+      UI.Text({
+        text:
+          '关掉后，气泡条上的「帮我写」按钮和下方的批量优化一起隐藏。调用的是你本机已配置的功能模型，' +
+          '不新增网络请求、不上传任何内容。',
+        style: 'bodySmall',
+        color: cDim,
+      }),
+      UI.Row({
+        spacing: 10,
+        verticalAlignment: 'center',
+        content: [
+          UI.Text({ text: '参考对话条数', style: 'bodyMedium' }),
+          UI.Button({ text: '5', onClick: () => persist(updateConfig(data, { aiContextLimit: 5 }), '参考 5 条') }),
+          UI.Button({ text: '10', onClick: () => persist(updateConfig(data, { aiContextLimit: 10 }), '参考 10 条') }),
+          UI.Button({ text: '20', onClick: () => persist(updateConfig(data, { aiContextLimit: 20 }), '参考 20 条') }),
+          UI.Text({ text: '当前 ' + (data.config.aiContextLimit || 10), style: 'bodySmall', color: cPrimary }),
+        ],
+      }),
+      UI.Button({ text: optBusy ? '优化中…' : '批量优化全部片段', onClick: optBusy ? () => undefined : startOptimize }),
+      optCurrent
+        ? UI.Column({
+            spacing: 6,
+            content: [
+              UI.Text({ text: '待确认（剩余 ' + optQueue.length + ' 条）', style: 'labelMedium', color: cPrimary }),
+              UI.Text({ text: '修改前：' + optCurrent.before.slice(0, 160), style: 'bodySmall', color: cDim }),
+              UI.Text({ text: '修改后：' + optCurrent.after.slice(0, 160), style: 'bodySmall', color: cOnSurface }),
+              UI.Row({
+                spacing: 8,
+                content: [
+                  UI.Button({ text: '采用', onClick: acceptOptimize }),
+                  UI.Button({ text: '保留原样', onClick: skipOptimize }),
+                ],
+              }),
+            ],
+          })
+        : null,
+      optDone > 0 ? UI.Text({ text: '已采用 ' + optDone + ' 条', style: 'labelSmall', color: cPrimary }) : null,
+      UI.Text({
+        text: '逐条对比确认，不会自动覆盖。每条约消耗一次模型调用。',
+        style: 'bodySmall',
+        color: cDim,
       }),
     ])
   );
