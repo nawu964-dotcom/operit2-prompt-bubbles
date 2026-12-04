@@ -8,6 +8,7 @@ import { BubblesData, defaultData, filterSnippets, wantsComposer } from './core'
 import { loadData } from './storage';
 import { runAction, startNewChat } from './actions';
 import { ComposeContext } from './host';
+import { readContext, callModel, pickFunctionType, splitTitle, SYSTEM_WRITE } from './ai';
 
 /**
  * 出错时的最小占位条。
@@ -58,6 +59,11 @@ function build(ctx: ComposeContext): unknown {
 
   const [data, setData] = ctx.useState<BubblesData | null>('barData', null);
   const [notice, setNotice] = ctx.useState<string>('barNotice', '');
+  const [aiOpen, setAiOpen] = ctx.useState<boolean>('barAiOpen', false);
+  const [aiWant, setAiWant] = ctx.useState<string>('barAiWant', '');
+  const [aiBusy, setAiBusy] = ctx.useState<boolean>('barAiBusy', false);
+  const [aiModel, setAiModel] = ctx.useState<string>('barAiModel', '');
+  const [aiDraft, setAiDraft] = ctx.useState<{ title: string; content: string } | null>('barAiDraft', null);
 
   ctx.useEffect(
     'composer-bootstrap',
@@ -110,6 +116,136 @@ function build(ctx: ComposeContext): unknown {
       .catch((cause: unknown) => setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))));
   }
 
+  /** 是否开启 AI（设置里关掉后连气泡一起隐藏）。 */
+  const aiEnabled = data.config.aiEnabled !== false;
+
+  /** 打开「帮我写」面板，顺手探一下当前对话的模型。 */
+  function openAi(): void {
+    setNotice('');
+    setAiDraft(null);
+    setAiOpen(true);
+    readContext(3)
+      .then(found => setAiModel(found.modelName || ''))
+      .catch(() => setAiModel(''));
+  }
+
+  /** 生成提示词。 */
+  function generate(): void {
+    const want = String(aiWant || '').trim();
+    if (!want || aiBusy) return;
+    setAiBusy(true);
+    setNotice('');
+    const ctxLimit = data ? data.config.aiContextLimit || 10 : 10;
+    readContext(ctxLimit)
+      .then(async found => {
+        const fnType = pickFunctionType(found.modelName);
+        const user = found.transcript
+          ? '当前对话上下文（仅供参考）：\n' + found.transcript + '\n\n我的需求：' + want
+          : '我的需求：' + want;
+        const result = await callModel(SYSTEM_WRITE, user, fnType);
+        setAiModel(found.modelName || '');
+        if (!result.ok) {
+          setNotice('生成失败：' + (result.reason || '未知错误'));
+          return;
+        }
+        const parsed = splitTitle(result.text, want.slice(0, 15));
+        setAiDraft(parsed);
+        setAiOpen(false);
+      })
+      .catch((cause: unknown) => {
+        setNotice('生成失败：' + (cause instanceof Error ? cause.message : String(cause)));
+      })
+      .then(() => setAiBusy(false));
+  }
+
+  /** 把生成结果送去页面编辑（不自动入库）。 */
+  function editDraft(): void {
+    if (!aiDraft) return;
+    ToolPkg.ipc
+      .call('prompt_bubbles.draft', { title: aiDraft.title, content: aiDraft.content })
+      .then(() => setNotice('已送到页面，打开气泡页面编辑保存'))
+      .catch(() => setNotice('送到页面失败，请手动复制'));
+  }
+
+  /** ✨ 帮我写气泡（常驻，可在设置里关掉）。 */
+  const aiPill = UI.Surface({
+    key: 'bar-pill-ai',
+    containerColor: cPrimary,
+    shape: { type: 'pill' },
+    onClick: openAi,
+    content: UI.Row({
+      verticalAlignment: 'center',
+      padding: { start: 10, end: 12, top: 6, bottom: 6 },
+      content: [
+        UI.Icon({ name: 'AutoAwesome', size: 14, tint: '#FFFFFF' }),
+        UI.Spacer({ width: 4 }),
+        UI.Text({ text: '帮我写', style: 'labelMedium', color: '#FFFFFF' }),
+      ],
+    }),
+  });
+
+  /** 生成面板。 */
+  const aiPanel = aiOpen
+    ? UI.Surface({
+        key: 'bar-ai-panel',
+        containerColor: cSurface,
+        content: UI.Column({
+          padding: { start: 12, end: 12, top: 10, bottom: 10 },
+          spacing: 8,
+          content: [
+            UI.Text({ text: '✨ 告诉我你想让它干什么', style: 'labelMedium', color: cOnSurface }),
+            UI.Input({
+              key: 'bar-ai-input',
+              value: aiWant,
+              placeholder: '例：帮我看代码有什么问题',
+              onValueChange: (value: string) => setAiWant(value),
+            }),
+            UI.Text({
+              text:
+                '使用模型：' +
+                (aiModel || '本机已配置的功能模型') +
+                '｜参考本对话最近 ' +
+                (data.config.aiContextLimit || 10) +
+                ' 条',
+              style: 'labelSmall',
+              color: cOnSurface,
+            }),
+            UI.Row({
+              spacing: 8,
+              verticalAlignment: 'center',
+              content: [
+                UI.Button({ text: aiBusy ? '生成中…' : '生成', onClick: aiBusy ? () => undefined : generate }),
+                UI.Button({ text: '取消', onClick: () => setAiOpen(false) }),
+              ],
+            }),
+          ],
+        }),
+      })
+    : null;
+
+  /** 生成完的预览卡：可编辑后再入库。 */
+  const aiPreview = aiDraft
+    ? UI.Surface({
+        key: 'bar-ai-preview',
+        containerColor: cSurface,
+        content: UI.Column({
+          padding: { start: 12, end: 12, top: 10, bottom: 10 },
+          spacing: 8,
+          content: [
+            UI.Text({ text: '标题：' + aiDraft.title, style: 'labelMedium', color: cPrimary }),
+            UI.Text({ text: aiDraft.content.slice(0, 300), style: 'labelSmall', color: cOnSurface }),
+            UI.Row({
+              spacing: 8,
+              content: [
+                UI.Button({ text: '编辑后保存', onClick: editDraft }),
+                UI.Button({ text: '丢弃', onClick: () => setAiDraft(null) }),
+              ],
+            }),
+          ],
+        }),
+      })
+    : null;
+
   const newChatPill = UI.Surface({
     key: 'bar-pill-newchat',
     containerColor: cSurface,
@@ -149,7 +285,7 @@ function build(ctx: ComposeContext): unknown {
     UI.ScrollArea({
       axis: 'horizontal',
       weight: 1,
-      content: UI.Row({ spacing: 6, verticalAlignment: 'center', content: [newChatPill].concat(pills) }),
+      content: UI.Row({ spacing: 6, verticalAlignment: 'center', content: ([newChatPill] as unknown[]).concat(pills, aiEnabled ? [aiPill] : []) }),
     })
   );
   if (notice) {
@@ -157,17 +293,17 @@ function build(ctx: ComposeContext): unknown {
   }
   rowChildren.push(UI.Spacer({ width: 8 }));
 
-  return UI.Box({
-    fillMaxWidth: true,
-    content: [
-      UI.Row({
-        fillMaxWidth: true,
-        verticalAlignment: 'center',
-        padding: { top: 6, bottom: 6 },
-        content: rowChildren,
-      }),
-    ],
-  });
+  const stack: unknown[] = [
+    UI.Row({
+      fillMaxWidth: true,
+      verticalAlignment: 'center',
+      padding: { top: 6, bottom: 6 },
+      content: rowChildren,
+    }),
+  ];
+  if (aiEnabled && aiPanel) stack.push(aiPanel);
+  if (aiEnabled && aiPreview) stack.push(aiPreview);
+  return UI.Box({ fillMaxWidth: true, content: stack });
 }
 
 export default ComposerBar;
