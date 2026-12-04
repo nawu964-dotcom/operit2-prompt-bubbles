@@ -107,36 +107,29 @@ function build(ctx) {
             .catch(() => setChatId(''));
         return () => undefined;
     }, []);
-    // 气泡条把 AI 生成的草稿丢过来：预填编辑表单，不自动入库。
-    // 页面可能已打开，所以用轮询拉取（取一次就清）。
+    // 气泡条把 AI 生成的草稿写成文件，页面取走并预填编辑表单。
+    // 用文件而不用 IPC：宿主 ipc 是单向的，主模块无法主动回答页面。
     ctx.useEffect('draft-poll', () => {
         let stopped = false;
+        // 防护：只应用一次。不然万一清空草稿失败，
+        // 轮询会每 1.5 秒重置一次表单，把用户的编辑冲掉。
+        let consumed = false;
         const tick = () => {
-            if (stopped)
+            if (stopped || consumed)
                 return;
-            try {
-                ToolPkg.ipc
-                    .call('prompt_bubbles.take_draft', {})
-                    .then((raw) => {
-                    const box = raw;
-                    const draft = box && box.draft;
-                    if (!draft || typeof draft !== 'object')
-                        return;
-                    const title = String(draft.title || '').trim();
-                    const content = String(draft.content || '').trim();
-                    if (!title && !content)
-                        return;
-                    const blank = (0, core_1.emptySnippet)();
-                    setForm({ ...blank, title: title, content: content });
-                    setEditing('new');
-                    setNotice('AI 已生成，改完再保存');
-                })
-                    .catch(() => undefined);
-            }
-            catch {
-                /* 宿主无 ipc 时静默跳过 */
-            }
+            (0, storage_1.takeDraft)()
+                .then(draft => {
+                if (!draft)
+                    return;
+                consumed = true;
+                const blank = (0, core_1.emptySnippet)();
+                setForm({ ...blank, title: draft.title, content: draft.content });
+                setEditing('new');
+                setNotice('AI 已生成，改完再保存');
+            })
+                .catch(() => undefined);
         };
+        tick();
         const timer = setInterval(tick, 1500);
         return () => {
             stopped = true;
