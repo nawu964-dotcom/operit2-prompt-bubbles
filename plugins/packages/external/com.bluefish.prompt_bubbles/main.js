@@ -18,10 +18,13 @@ const ui_composer_1 = __importDefault(require("./ui-composer"));
 const actions_1 = require("./actions");
 const storage_1 = require("./storage");
 const core_1 = require("./core");
+const ai_1 = require("./ai");
 const PAGE_ROUTE = 'toolpkg:com.bluefish.prompt_bubbles:ui:page';
 const TITLE = { zh: '提示词气泡', en: 'Prompt Bubbles' };
 /** 待插入文本：页面点「插入」时经 IPC 写进来，下一次输入变化时消费。 */
 let pendingText = '';
+/** AI 生成的草稿：页面打开时取走并预填编辑表单，不自动入库。 */
+let pendingDraft = null;
 /**
  * 注册 IPC 处理器（宿主不支持时静默跳过）。
  * @param channel 频道名
@@ -73,9 +76,25 @@ function registerToolPkg() {
             keepAlive: true,
         });
     }
-    catch {
-        /* 不支持 composer slot 的宿主：页面形态照常可用 */
+    catch (cause) {
+        // 重要：不能静默吞掉。此前这里是空 catch，导致气泡条注册失败时
+        // 完全没有痕迹，只能看到「开软件气泡条不出现」。现在写进 startup.log。
+        const message = cause instanceof Error ? cause.message : String(cause);
+        void (0, storage_1.appendLog)(new Date().toISOString() + '  register composer  error  ' + message);
     }
+    safeIpc('prompt_bubbles.draft', (payload) => {
+        pendingDraft = {
+            title: String((payload && payload.title) || ''),
+            content: String((payload && payload.content) || ''),
+        };
+        return { ok: true };
+    });
+    // 页面取草稿：取一次就清，避免下次打开又弹出来
+    safeIpc('prompt_bubbles.take_draft', () => {
+        const value = pendingDraft;
+        pendingDraft = null;
+        return { ok: true, draft: value };
+    });
     safeIpc(actions_1.IPC_PENDING, (payload) => {
         pendingText = String((payload && payload.text) || '');
         return { ok: true, length: pendingText.length };
@@ -107,12 +126,12 @@ function registerToolPkg() {
             name: 'bubbles',
             title: TITLE,
             description: {
-                zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志。',
+                zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志、aitest 测模型。',
                 en: 'Prompt Bubbles maintenance: selftest, list, mode, autolog.',
             },
-            usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|autolog]',
+            usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|autolog|aitest]',
             args: [
-                { name: 'action', required: false, options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'autolog'] },
+                { name: 'action', required: false, options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'autolog', 'aitest'] },
                 { name: 'mode', required: false, options: ['page', 'composer', 'both'] },
             ],
             function: onCoreCommand,
@@ -154,6 +173,9 @@ function onChatInput(event) {
  *    所以必须比对「原始值」与「归一化值」才能知道是否真的需要回写。
  * 2. 预热存档，避免启动后首次渲染再等一次 IO。
  * 3. 把真实动作结果写进日志，供 /bubbles autolog 核对。
+ *
+ * @param event 钩子事件
+ * @returns 结果
  */
 async function onAppStart(event) {
     const eventName = (event && event.eventName) || 'unknown';
@@ -231,6 +253,23 @@ async function onCoreCommand(event) {
     if (action === 'newchat') {
         const result = await (0, actions_1.startNewChat)();
         return { stdout: result.message, json: { ok: result.ok } };
+    }
+    if (action === 'aitest') {
+        const ctx = await (0, ai_1.readContext)(3);
+        const fnType = (0, ai_1.pickFunctionType)(ctx.modelName);
+        const probe = await (0, ai_1.callModel)('你是提示词工程师。请回答。', '把这句话扩写成一条提示词：帮我看看代码有什么问题', fnType);
+        const lines = [];
+        lines.push('当前对话：' + (ctx.chatId || '(无)'));
+        lines.push('探测模型：' + (ctx.modelName || '(未知)'));
+        lines.push('使用功能位：' + fnType);
+        lines.push('上下文条数：' + ctx.count);
+        lines.push('调用结果：' + (probe.ok ? '成功' : '失败（' + (probe.reason || '') + '）'));
+        if (probe.ok) {
+            lines.push('——输出——');
+            lines.push(probe.text.slice(0, 400));
+        }
+        void ai_1.SYSTEM_WRITE;
+        return { stdout: lines.join('\n'), json: { ok: probe.ok, model: ctx.modelName, functionType: fnType, count: ctx.count } };
     }
     if (action === 'autolog') {
         const data = await (0, storage_1.loadData)();
