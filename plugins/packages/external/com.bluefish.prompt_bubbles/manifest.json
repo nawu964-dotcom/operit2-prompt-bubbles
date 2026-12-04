@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.bluefish.prompt_bubbles",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "api_version": "2.0.0",
   "main": "main.js",
   "public_api": "src/channel-api.ts",
@@ -10,7 +10,7 @@
     "en": "Prompt Bubbles"
   },
   "description": {
-    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 直接发送、一键新建对话，以及分类、置顶、搜索与 JSON 导入导出；状态提示可在设置里自行开关。\n\n开源仓库（源码全部公开）：https://github.com/nawu964-dotcom/operit2-prompt-bubbles\n欢迎在仓库 Issue 里提建议、报问题，或者在插件市场留言，我会看。\n\n说明：「插入对话框」功能暂时无法实现。",
+    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 直接发送、一键新建对话，以及分类、置顶、搜索与 JSON 导入导出；状态提示可在设置里自行开关。新增 AI 辅助：「帮我写」可根据你的一句话、参考当前对话生成提示词；也能批量优化已有片段。\n\n开源仓库（源码全部公开）：https://github.com/nawu964-dotcom/operit2-prompt-bubbles\n欢迎在仓库 Issue 里提建议、报问题，或者在插件市场留言，我会看。\n\n说明：「插入对话框」功能暂时无法实现。",
     "en": "Save frequently used prompts as capsule bubbles and use them in one tap: inline above the chat input, or managed from a sidebar page. Copy / send, one-tap new chat, categories, pinning, search and JSON import-export; the tap toast can be toggled in settings.\n\nOpen source: https://github.com/nawu964-dotcom/operit2-prompt-bubbles\nIssues and suggestions are welcome.\n\nNote: direct insertion into the chat input is not available for now."
   },
   "author": [
