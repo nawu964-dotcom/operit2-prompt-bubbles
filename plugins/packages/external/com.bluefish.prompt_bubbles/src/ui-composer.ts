@@ -5,7 +5,7 @@
  * "compose render must return a node"；不需要显示时返回零高度 Box。
  */
 import { BubblesData, defaultData, filterSnippets, wantsComposer } from './core';
-import { loadData } from './storage';
+import { loadData, writeDraft } from './storage';
 import { runAction, startNewChat } from './actions';
 import { ComposeContext } from './host';
 import { readContext, callModel, pickFunctionType, splitTitle, SYSTEM_WRITE } from './ai';
@@ -161,10 +161,17 @@ function build(ctx: ComposeContext): unknown {
   /** 把生成结果送去页面编辑（不自动入库）。 */
   function editDraft(): void {
     if (!aiDraft) return;
-    ToolPkg.ipc
-      .call('prompt_bubbles.draft', { title: aiDraft.title, content: aiDraft.content })
-      .then(() => setNotice('已送到页面，打开气泡页面编辑保存'))
-      .catch(() => setNotice('送到页面失败，请手动复制'));
+    const payload = { title: aiDraft.title, content: aiDraft.content };
+    writeDraft(payload)
+      .then(ok => {
+        if (!ok) {
+          setNotice('保存失败，请手动复制');
+          return;
+        }
+        setAiDraft(null);
+        setNotice('已存入草稿。点侧边栏「提示词气泡」，页面会自动弹出编辑表单');
+      })
+      .catch(() => setNotice('保存失败，请手动复制'));
   }
 
   /** ✨ 帮我写气泡（常驻，可在设置里关掉）。 */
