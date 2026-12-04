@@ -134,3 +134,49 @@ export async function readLog(fileName = 'startup.log'): Promise<string> {
     return '';
   }
 }
+
+/** 草稿文件名：气泡条写，页面读。 */
+const DRAFT_FILE = 'ai_draft.json';
+
+/**
+ * 写一份 AI 草稿到磁盘。
+ *
+ * 为什么不用 IPC：宿主的 ipc 是单向通道，页面无法反向提问主模块，
+ * 且主模块的内存暂存不跨渲染进程可靠。用文件作为中转最稳。
+ * @param draft 草稿
+ * @returns 是否写入成功
+ */
+export async function writeDraft(draft: { title: string; content: string }): Promise<boolean> {
+  try {
+    const dir = await resolveDir();
+    await Tools.Files.write(dir + '/' + DRAFT_FILE, JSON.stringify(draft, null, 2));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 取走草稿：读完就删，避免下次打开又弹出来。
+ * @returns 草稿；没有时返回 null
+ */
+export async function takeDraft(): Promise<{ title: string; content: string } | null> {
+  try {
+    const dir = await resolveDir();
+    const text = String((await readText(dir + '/' + DRAFT_FILE)) || '').trim();
+    if (!text) return null;
+    const parsed = JSON.parse(text) as { title?: unknown; content?: unknown };
+    const title = String((parsed && parsed.title) || '').trim();
+    const content = String((parsed && parsed.content) || '').trim();
+    // 读完就清掉
+    try {
+      await Tools.Files.write(dir + '/' + DRAFT_FILE, '');
+    } catch {
+      /* 清不掉也不影响本次使用 */
+    }
+    if (!title && !content) return null;
+    return { title, content };
+  } catch {
+    return null;
+  }
+}
