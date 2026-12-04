@@ -1,0 +1,118 @@
+# 更新日志
+
+版本号与 `prompt_bubbles/manifest.json` 的 `version` / `version_name` 保持一致。
+
+## 1.1.0 — 2026-12-03
+
+**弃用系统悬浮窗。** 改用两种呈现方式，均可组合，不再需要任何悬浮权限。
+
+### 变更
+
+- **移除悬浮窗**：删除 `ui/bubble.ui.js`；引擎移除 `capabilities / ensurePermission / openWindow / closeWindow / resizeWindow / moveWindow / isWindowOpen / screenMetrics / boundsFor / expandedSizeFor`；主入口去掉 `bubble` 路由与 6 个悬浮 IPC。
+- **呈现方式三态**（`config.mode`）：
+  - `page` —— 侧边栏/工具箱打开的管理页面
+  - `composer` —— 气泡条贴在聊天输入框上方（`registerChatComposerSlot` / `above_input`）
+  - `both` —— 两者同时
+- **旧存档无损迁移**：`floating → composer`（并自动打开 composerBar）、`both → both`、`page → page`。老用户升级后设置不会丢。
+- `composerBar` 不再由独立开关控制，改由 `mode` 推导，避免两个开关互相打脸。
+- `/bubbles` 子命令精简为 `selftest / list / mode <page|composer|both> / autolog / autotest`，移除 `open / close / metrics / probe / xtest / hshift`（均属悬浮窗）。
+- 自启语义变化：不再是「开窗」，而是在 `application_on_create` / `application_on_foreground` 时把当前呈现方式与存档状态写入 `startup.log`，用于验证启动链路。
+
+### 已验证（真实运行时）
+
+`/bubbles selftest` **11/11 通过**：
+
+```
+PASS 读存档｜片段 5 条
+PASS 存档往返｜5 条
+PASS 搜索过滤｜命中 1
+PASS 置顶优先排序｜交接文档
+PASS 导出/导入｜回来 5 条
+PASS 剪贴板写入
+PASS 当前对话
+PASS 呈现方式｜page（页面 开 / 内嵌 关）
+PASS 旧 floating 迁移｜→ composer
+PASS 悬浮窗已移除｜引擎不再持有任何悬浮窗接口
+PASS 启动钩子可写日志｜4 → 5
+```
+
+自启钩子实测（`/bubbles autolog`）：
+
+```
+07:00:52.117Z  application_on_create      ok  mode=page snippets=5 composer=off page=on
+07:00:52.146Z  application_on_foreground  ok  mode=page snippets=5 composer=off page=on
+```
+
+模式切换实测：`page → both` 存档回读一致，`页面入口=开｜聊天内嵌=开`。
+聊天输入框上方的内嵌气泡条已在真机确认可见。
+
+`node tools/headless_test.js`（155 节点）、`node tools/props_check.js`（38 组属性）均通过。
+
+## 1.0.3 — 2026-12-03
+
+「打开软件自启悬浮气泡」从静默失败改为可诊断、可重试、双时机触发。
+
+### 修复
+
+- **自启失败完全静默**：`restoreFloating` 之前任何一步不满足就 `return`，没有任何痕迹，所以「到底跑没跑」无从判断。现在每次尝试都会把 `mode / caps / alreadyOpen / open / size` 写进 `auto_start.log`（只留最近 20 条），失败原因一目了然。
+- **on_create 时窗口服务未就绪**：应用刚创建时宿主的浮窗服务可能还没准备好，原来一次失败就放弃。现在最多重试 3 次（间隔 600ms），并在 `application_on_foreground` 再补一次机会。
+- 拔出 `writeAutoLog` / `sleep` 工具函数，逻辑集中。
+
+### 新增
+
+- `/bubbles autolog`：查看当前 mode 与自启日志（能直接看出是 `skip:mode-page`、`skip:no-permission` 还是 `restored`）。
+- `/bubbles autotest`：关窗后主动调一次恢复函数，验证自启链路是否可用。
+
+### 已验证（真实运行时）
+
+```
+关闭后窗口在运行：false
+restoreFloating 返回：{"ok":true,"reason":"restored"}
+自启后窗口在运行：true
+自启成功：true
+
+日志：
+2026-12-03T06:47:20.853Z  skip:mode-page  mode=page
+2026-12-03T06:48:34.586Z  restored  mode=floating caps=true/true alreadyOpen=false open=ok size=62x62
+2026-12-03T06:48:34.658Z  restored  mode=floating caps=true/true alreadyOpen=true
+```
+
+钩子确实在 `application_on_create` / `application_on_foreground` 时被调用（`mode=page` 时留下 3 条 skip 记录即证明）。
+
+### 说明
+
+自启**只在 `mode=floating` 或 `both` 时开窗**；一旦你有权限且选了悬浮形态，重启 App 就会自动把气泡挂回来。选 `page` 时不会弹窗，这是有意设计。
+
+## 1.0.2 — 2026-12-03
+
+修「悬浮窗只能上下移动」与「窗口写死尺寸不跨机型」。
+
+### 修复
+
+- **悬浮窗只能沿 Y 轴移动**：不再依赖宿主原生 `draggable`（部分机型的原生拖拽只响应纵轴）。现在窗口 `draggable: false`，由界面用 `Modifier.dragGestures` 自己接管拖动，`deltaX` / `deltaY` 都换算成窗口坐标后经 IPC 交给主上下文落位。
+- **位置统一走像素**：新增 `boundsFor()`，用 `screenBounds`（dp × density 的像素矩形）对窗口定位，绕开各机型 density 折算差异。dp 的 `x/y` 仍会先写一遍，作为不支持 `screenBounds` 的宿主的兜底。
+- **窗口尺寸按屏幕自适应**：新增 `expandedSizeFor(metrics)`，取代写死的 236×344。宽取「屏幕 66%、上限 320dp、下限 168dp」，并强制保证屏幕宽度减去窗口宽度后至少留 **40dp** 横向拖动空间 —— 这正是 v1.0.0/1.0.1 窗口过宽被宿主钳到 `x = 屏宽 - 窗宽`、看起来「钉在中间 / 只能上下滑」的根因。
+- **屏幕参数换算错误**：`screenDensity` 在部分机型返回的是 density（如 `3.0`）而不是 dpi（如 `480`），原先直接除以 160，把 360dp 屏幕算成 57600dp。现在先判断量级再折算成 dpi。
+
+### 新增
+
+- 悬浮窗标题栏可拖动；收起态小圆点同样可拖。
+- 标题栏「贴到左边 / 贴到右边」按钮，位置写回存档。
+- `/bubbles` 新增子命令：`metrics`（查看屏幕参数与夹取后的坐标）、`probe`（定位契约探测）、`xtest`（update 的 x 生效时序）、`hshift`（横向移动回归验证）。
+
+### 已验证
+
+- `hshift` 实测：起始 `x=12` → 横移后 `x=92`，`screenBounds.left` 由 `276px` 变 `462px`（1080px 屏），**横向确实移动**；纵移同样正常。
+- 本机自动尺寸解析为 `222×323`（360dp 屏），水平可拖动范围 `12 ~ 138`。
+- `node tools/headless_test.js` 通过；`node tools/props_check.js` 56 组属性合法。
+
+## 1.0.1 — 2026-12-03
+
+- 修 `page.ui.js` 调用未定义 `askMain` 导致切换形态报错。
+- 修 composer slot 返回 `null` 触发 `compose render must return a node`（改为零高度占位节点）。
+- 新增聊天输入框上方内嵌气泡条（`registerChatComposerSlot` / `above_input`），可在页面开关。
+- 窗口宽度由 344dp 收窄，缓解被钳到屏幕中间。
+
+## 1.0.0 — 2026-12-03
+
+首个可用版本。两种呈现形态（页面内胶囊 / 常驻悬浮）+ 一键切换；片段动作三选一（复制 / 插入 / 发送）；分类、置顶、搜索、手动排序；JSON 导入导出；`/bubbles selftest` 真实运行时自检。
