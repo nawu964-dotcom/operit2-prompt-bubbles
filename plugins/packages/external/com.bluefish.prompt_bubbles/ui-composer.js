@@ -171,32 +171,6 @@ function build(ctx) {
             .then(() => setNotice('已复制到剪贴板'))
             .catch(() => setNotice('复制失败'));
     }
-    /**
-     * 直接存成一条气泡片段（不过页面）。
-     */
-    function saveDraft() {
-        if (!aiDraft)
-            return;
-        (0, storage_1.loadData)()
-            .then(current => {
-            const blank = (0, core_1.emptySnippet)();
-            const next = (0, core_1.upsertSnippet)(current, {
-                ...blank,
-                title: aiDraft.title,
-                content: aiDraft.content,
-                category: 'AI 生成',
-            });
-            return (0, storage_1.saveData)(next).then(() => next);
-        })
-            .then(next => {
-            setData(next);
-            setAiDraft(null);
-            setNotice('已存入气泡：' + next.snippets.length + ' 条');
-        })
-            .catch((cause) => {
-            setNotice('保存失败：' + (cause instanceof Error ? cause.message : String(cause)));
-        });
-    }
     /** ✨ 帮我写气泡（常驻，可在设置里关掉）。 */
     const aiPill = UI.Surface({
         key: 'bar-pill-ai',
@@ -261,17 +235,16 @@ function build(ctx) {
                 content: [
                     UI.Text({ text: '标题：' + aiDraft.title, style: 'labelMedium', color: cPrimary }),
                     UI.Text({ text: aiDraft.content.slice(0, 300), style: 'labelSmall', color: cOnSurface }),
-                    UI.Row({
+                    // 用 FlowRow 而不是 Row：窄屏会自动换行，不会把最后一个按钮截断
+                    UI.FlowRow({
                         spacing: 8,
+                        runSpacing: 8,
+                        fillMaxWidth: true,
                         content: [
-                            UI.Button({ text: '保存到侧边栏', onClick: saveDraft }),
                             UI.Button({ text: '复制到剪贴板', onClick: copyDraft }),
                             UI.Button({ text: '编辑后保存', onClick: editDraft }),
+                            UI.Button({ text: '丢弃', onClick: () => setAiDraft(null) }),
                         ],
-                    }),
-                    UI.Row({
-                        spacing: 8,
-                        content: [UI.Button({ text: '丢弃', onClick: () => setAiDraft(null) })],
                     }),
                 ],
             }),
