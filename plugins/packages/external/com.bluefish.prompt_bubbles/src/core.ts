@@ -28,6 +28,10 @@ export interface BubblesConfig {
   composerLimit: number;
   /** 点气泡后是否弹一条状态提示（5 秒后自动消失）。 */
   showToast: boolean;
+  /** 是否启用 AI 辅助（「帮我写」气泡与批量优化）。 */
+  aiEnabled: boolean;
+  /** AI 参考对话时取最近多少条消息。 */
+  aiContextLimit: number;
 }
 
 /** 存档根对象。 */
@@ -74,7 +78,7 @@ export const LEGACY_MODE_MAP: Record<string, PresentMode> = {
 
 /** 默认配置。 */
 export function defaultConfig(): BubblesConfig {
-  return { mode: 'page', keepPinnedFirst: true, composerLimit: 8, showToast: true };
+  return { mode: 'page', keepPinnedFirst: true, composerLimit: 8, showToast: true, aiEnabled: true, aiContextLimit: 10 };
 }
 
 /** 内置片段：可编辑、可删除。 */
@@ -202,6 +206,10 @@ export function normalizeData(raw: unknown): BubblesData {
       keepPinnedFirst: rawConfig.keepPinnedFirst !== false,
       composerLimit: Number.isFinite(Number(rawConfig.composerLimit)) ? Number(rawConfig.composerLimit) : 8,
       showToast: rawConfig.showToast !== false,
+      aiEnabled: rawConfig.aiEnabled !== false,
+      aiContextLimit: Number.isFinite(Number(rawConfig.aiContextLimit))
+        ? Math.min(30, Math.max(3, Number(rawConfig.aiContextLimit)))
+        : 10,
     },
   };
 }
