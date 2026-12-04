@@ -97,6 +97,55 @@ export interface PageSnapshot {
 }
 
 /** 宿主 Tools 命名空间中本插件用到的部分。 */
+/** 消息查询参数。 */
+export interface ChatMessagesQuery {
+  limit?: number;
+  order?: string;
+}
+
+/** 一条消息。 */
+export interface ChatMessageItem {
+  sender: string;
+  content: string;
+  timestamp: number;
+  provider?: string;
+  modelName?: string;
+  variantIndex?: number;
+  variantCount?: number;
+}
+
+/** 消息列表结果。 */
+export interface ChatMessagesPage {
+  chatId: string;
+  order: string;
+  limit: number;
+  messages: ChatMessageItem[];
+}
+
+/** 一轮提示词。 */
+export interface ChatPromptTurn {
+  kind: string;
+  content: string;
+  toolName?: string;
+  metadata?: Record<string, unknown>;
+}
+
+/** 功能模型调用参数。 */
+export interface ChatCallOptions {
+  functionType: string;
+  turns: ChatPromptTurn[];
+  recordTokenUsage?: boolean;
+  enableThinking?: boolean;
+}
+
+/** 功能模型调用结果。 */
+export interface ChatCallResult {
+  text: string;
+  finishReason: string;
+  turns?: unknown[];
+  metadata?: Record<string, unknown>;
+}
+
 export interface ToolsGlobal {
   Files: {
     read(path: string): Promise<string | FileContentData>;
@@ -110,6 +159,10 @@ export interface ToolsGlobal {
     listAll(): Promise<{ currentChatId?: string | null }>;
     sendMessage(request: Record<string, unknown>): Promise<unknown>;
     createNew(options?: { setAsCurrentChat?: boolean }): Promise<{ chatId?: string; createdAt?: number }>;
+    /** 读取指定对话的消息（用于「帮我写」参考上下文）。 */
+    getMessages(chatId: string, options?: ChatMessagesQuery): Promise<ChatMessagesPage>;
+    /** 调用已配置的功能模型，不写入聊天记录。 */
+    call(options: ChatCallOptions): Promise<ChatCallResult>;
   };
   /** 无障碍自动化：用来把文本直接写进聊天输入框。 */
   UI: {
@@ -127,5 +180,9 @@ declare global {
   function setTimeout(handler: () => void, timeout?: number): number;
   /** u53d6u6d88u5b9au65f6u5668u3002 */
   function clearTimeout(timerId?: number): void;
+  /** 周期性定时器（用于页面拉取 AI 草稿）。 */
+  function setInterval(handler: () => void, timeout?: number): number;
+  /** 取消周期性定时器。 */
+  function clearInterval(timerId?: number): void;
 }
 
