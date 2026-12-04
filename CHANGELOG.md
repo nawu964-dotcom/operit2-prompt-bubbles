@@ -2,6 +2,25 @@
 
 版本号与 `prompt_bubbles/manifest.json` 的 `version` / `version_name` 保持一致。
 
+## 1.0.5 — 2026-12-04
+
+**修复「开应用自启失效」。**
+
+### 修复
+
+- `onAppStart` 旧实现只把配置写进 `startup.log` 就返回。钩子本身注册与触发都正常（日志里 `application_on_create` / `application_on_foreground` 均有记录），但界面上什么也没发生。现在启动时会真正做事：对比「原始存档值」与「归一化值」，发生迁移就回写磁盘（`floating` → `composer`）。
+- `enabled_by_default` 由 `false` 改为 `true`，装上即默认启用，不再需要手动去插件管理里开一次。
+
+### 重要修正
+
+第一版自愈写法是错的：`normalizeData` 在读取时已静默修正非法值，所以判断 `data.config.mode` 永远不会命中。实测发现 `data.json` 里仍为 `floating`。改为对比原始文本里的值后才修正成功。
+
+### 已验证
+
+- 真机实测：注入 `mode=floating` 后重启，`data.json` 被写回 `composer`，日志记录 `mode迁移:floating->composer ... migrated`。
+- 幂等性：第二次 `on_foreground` 不再触发写盘。
+- `/bubbles selftest` 7/7 通过。
+
 ## 1.1.0 — 2026-12-03
 
 **弃用系统悬浮窗。** 改用两种呈现方式，均可组合，不再需要任何悬浮权限。
