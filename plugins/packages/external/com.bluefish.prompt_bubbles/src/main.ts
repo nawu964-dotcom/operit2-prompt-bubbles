@@ -18,9 +18,6 @@ const TITLE: LocalizedText = { zh: '提示词气泡', en: 'Prompt Bubbles' };
 /** 待插入文本：页面点「插入」时经 IPC 写进来，下一次输入变化时消费。 */
 let pendingText = '';
 
-/** AI 生成的草稿：页面打开时取走并预填编辑表单，不自动入库。 */
-let pendingDraft: { title: string; content: string } | null = null;
-
 /**
  * 注册 IPC 处理器（宿主不支持时静默跳过）。
  * @param channel 频道名
@@ -81,19 +78,6 @@ export function registerToolPkg(): boolean {
     void appendLog(new Date().toISOString() + '  register composer  error  ' + message);
   }
 
-  safeIpc('prompt_bubbles.draft', (payload?: Record<string, unknown>) => {
-    pendingDraft = {
-      title: String((payload && payload.title) || ''),
-      content: String((payload && payload.content) || ''),
-    };
-    return { ok: true };
-  });
-  // 页面取草稿：取一次就清，避免下次打开又弹出来
-  safeIpc('prompt_bubbles.take_draft', () => {
-    const value = pendingDraft;
-    pendingDraft = null;
-    return { ok: true, draft: value };
-  });
   safeIpc(IPC_PENDING, (payload?: Record<string, unknown>) => {
     pendingText = String((payload && payload.text) || '');
     return { ok: true, length: pendingText.length };
