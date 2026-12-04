@@ -23,8 +23,6 @@ const PAGE_ROUTE = 'toolpkg:com.bluefish.prompt_bubbles:ui:page';
 const TITLE = { zh: '提示词气泡', en: 'Prompt Bubbles' };
 /** 待插入文本：页面点「插入」时经 IPC 写进来，下一次输入变化时消费。 */
 let pendingText = '';
-/** AI 生成的草稿：页面打开时取走并预填编辑表单，不自动入库。 */
-let pendingDraft = null;
 /**
  * 注册 IPC 处理器（宿主不支持时静默跳过）。
  * @param channel 频道名
@@ -82,19 +80,6 @@ function registerToolPkg() {
         const message = cause instanceof Error ? cause.message : String(cause);
         void (0, storage_1.appendLog)(new Date().toISOString() + '  register composer  error  ' + message);
     }
-    safeIpc('prompt_bubbles.draft', (payload) => {
-        pendingDraft = {
-            title: String((payload && payload.title) || ''),
-            content: String((payload && payload.content) || ''),
-        };
-        return { ok: true };
-    });
-    // 页面取草稿：取一次就清，避免下次打开又弹出来
-    safeIpc('prompt_bubbles.take_draft', () => {
-        const value = pendingDraft;
-        pendingDraft = null;
-        return { ok: true, draft: value };
-    });
     safeIpc(actions_1.IPC_PENDING, (payload) => {
         pendingText = String((payload && payload.text) || '');
         return { ok: true, length: pendingText.length };
