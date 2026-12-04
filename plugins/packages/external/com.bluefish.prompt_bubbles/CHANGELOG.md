@@ -5,6 +5,20 @@
 
 版本号三处一致：`manifest.json` 的 `version` ＝ git tag `v<version>` ＝ Release 附件名 `<包名>-<version>.toolpkg`。
 
+## [1.0.5] - 2026-12-04
+
+修复「开应用自启失效」。
+
+### Fixed
+
+- **启动钩子只写日志、不做事**：`onAppStart` 旧实现只把当前配置写进 `startup.log` 就返回，钩子本身注册正常（日志里 `application_on_create` / `application_on_foreground` 都有记录），但界面上什么也没发生——这就是自启失效的真正根因。现在启动时会真正执行：存档自愈（`mode` 非法或为旧值 `floating` 时纠正并落盘）、存档预热、把动作结果写进日志。
+- **插件默认不启用**：`manifest.json` 的 `enabled_by_default` 原为 `false`，装完需要手动去插件管理里开一次，重启后如果被系统回收就不会再自动加载。已改为 `true`，装上即默认启用。
+
+### Verified
+
+- `node --check` 全部产物零语法错误。
+- 启动自愈逻辑：`mode` 为 `floating` / 空值 / 非法值时分别纠正为 `composer` / `both`。
+
 ## [1.0.4] - 2026-12-04
 
 修复上一版审核反馈中的三处问题，并同步文档。
