@@ -5,6 +5,18 @@
 
 版本号三处一致：`manifest.json` 的 `version` ＝ git tag `v<version>` ＝ Release 附件名 `<包名>-<version>.toolpkg`。
 
+## [1.1.1] - 2026-12-04
+
+### Fixed
+
+- **点「帮我写」报 `FormatException: Unknown Compose node`**：气泡条的生成面板用了 `UI.Input`，而宿主 Compose DSL **根本没有 `Input` 这个组件**（只有 `TextField`）。已改为 `UI.TextField`，属性名一致（`value` / `onValueChange`）。
+- 同时核对了源码里用到的全部 16 个 `UI.*` 组件，逐个对照宿主 `compose-dsl.d.ts` 与 `compose-dsl.material3.generated.d.ts`，现均存在。
+
+### 已验证
+
+- `tsc -p tsconfig.json` 零错误；`grep -c 'UI.Input' ui-composer.js` 为 0。
+- 自启已用户真机确认成功（1.1.0）。
+
 ## [1.1.0] - 2026-12-04
 
 新增 AI 辅助功能。
