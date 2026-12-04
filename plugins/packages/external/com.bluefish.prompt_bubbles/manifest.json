@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.bluefish.prompt_bubbles",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "api_version": "2.0.0",
   "main": "main.js",
   "public_api": "src/channel-api.ts",
@@ -17,7 +17,7 @@
     "nawu964-dotcom"
   ],
   "logo": "package_logo",
-  "enabled_by_default": false,
+  "enabled_by_default": true,
   "installation_scope": "device",
   "subpackages": [],
   "resources": [
