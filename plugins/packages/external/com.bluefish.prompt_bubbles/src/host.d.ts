@@ -17,8 +17,21 @@ export type UIComponent = (props: Record<string, unknown>) => unknown;
 /** Compose DSL 的组件表。 */
 export type UIComponents = Record<string, UIComponent>;
 
-/** Compose DSL 的 Modifier 代理。 */
+/** 指针位置（长按回调的入参）。 */
+export interface PointerOffsetEvent {
+  x: number;
+  y: number;
+}
+
+/** Modifier 代理：链式调用，每个方法返回自身。 */
 export interface ModifierProxy {
+  defaultMinSize(minWidth: number, minHeight?: number): ModifierProxy;
+  fillMaxWidth(fraction?: number): ModifierProxy;
+  padding(value: number): ModifierProxy;
+  clickable(onClick: () => void | Promise<void>): ModifierProxy;
+  tapGestures(options: {
+    onLongPress?: (event: PointerOffsetEvent) => void | Promise<void>;
+  }): ModifierProxy;
   [key: string]: (...args: unknown[]) => ModifierProxy;
 }
 
@@ -185,4 +198,3 @@ declare global {
   /** 取消周期性定时器。 */
   function clearInterval(timerId?: number): void;
 }
-
