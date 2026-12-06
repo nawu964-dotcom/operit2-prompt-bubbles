@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, 'plugins', 'packages', 'external', 'com.bluefish.prompt_bubbles')
 OUT_DIR = os.path.join(ROOT, 'artifacts')
 
-SKIP_DIRS = {'tools', 'repo', 'node_modules', '__pycache__', '.git'}
+SKIP_DIRS = {'tools', 'repo', 'node_modules', '__pycache__', '.git', 'dist-test'}
 SKIP_FILES = {'tsconfig.json', 'tsconfig.test.json', 'build_toolpkg.py'}
 SKIP_EXT = {'.pyc', '.ts.map'}
 
