@@ -15,6 +15,8 @@ const ai_1 = require("./ai");
 const REV_POLL_MS = 1500;
 /** 触控目标最小边长（dp）。 */
 const TAP_MIN = 48;
+/** notice 浮层向上抬起的距离（dp），让它落在气泡条上方的空隙里。 */
+const NOTICE_LIFT = 44;
 /**
  * 出错时的最小占位条。
  * @param ctx 渲染上下文
@@ -68,6 +70,10 @@ function build(ctx) {
     const [aiWant, setAiWant] = ctx.useState('barAiWant', '');
     const [aiBusy, setAiBusy] = ctx.useState('barAiBusy', false);
     const [aiFn, setAiFn] = ctx.useState('barAiFn', '');
+    /** 本次生成是否被模型截断（1.3.1）。 */
+    const [aiTruncated, setAiTruncated] = ctx.useState('barAiTrunc', false);
+    /** 本次生成是否做过自动续写（1.3.1）。 */
+    const [aiContinued, setAiContinued] = ctx.useState('barAiCont', false);
     const [aiDraft, setAiDraft] = ctx.useState('barAiDraft', null);
     // 长按二级菜单：记下被长按的片段
     const [menuFor, setMenuFor] = ctx.useState('barMenuFor', null);
@@ -254,12 +260,14 @@ function build(ctx) {
         setAiBusy(true);
         setNotice('');
         const ctxLimit = data ? data.config.aiContextLimit || 10 : 10;
+        const lenMode = data ? data.config.aiLength || 'normal' : 'normal';
         (0, ai_1.readContext)(ctxLimit)
             .then(async (found) => {
             const user = found.transcript
                 ? '当前对话上下文（仅供参考）：\n' + found.transcript + '\n\n我的需求：' + want
                 : '我的需求：' + want;
-            const result = await (0, ai_1.callModelAuto)(ai_1.SYSTEM_WRITE, user, ai_1.AI_FUNCTION_TYPES[0]);
+            // 1.3.1：优先走 CHAT 功能位（通常绑不同上游），并按档位生成提示词
+            const result = await (0, ai_1.callModelAuto)((0, ai_1.buildSystemWrite)(lenMode), user, ai_1.AI_FUNCTION_TYPES[0]);
             setAiFn(result.functionType || '');
             if (!result.ok) {
                 setNotice('生成失败：' + (result.reason || '未知错误') + '（已试：' + (result.tried || []).join(' → ') + '）');
@@ -267,6 +275,8 @@ function build(ctx) {
             }
             const parsed = (0, ai_1.splitTitle)(result.text, want.slice(0, 15));
             setAiDraft(parsed);
+            setAiTruncated(!!result.truncated);
+            setAiContinued(!!result.continued);
             setAiOpen(false);
         })
             .catch((cause) => {
@@ -367,7 +377,26 @@ function build(ctx) {
                 spacing: 8,
                 content: [
                     UI.Text({ text: '标题：' + aiDraft.title, style: 'labelMedium', color: cPrimary }),
-                    UI.Text({ text: aiDraft.content.slice(0, 300), style: 'labelSmall', color: cOnSurface }),
+                    // 1.3.1：不再截 300 字。原来只显示前 300 字，用户分不清是模型截的还是界面截的。
+                    // 改成 ScrollArea 全文可滚，一眼能看出真实长度。
+                    UI.ScrollArea({
+                        axis: 'vertical',
+                        height: 180,
+                        content: UI.Text({ text: aiDraft.content, style: 'labelSmall', color: cOnSurface }),
+                    }),
+                    // 模型侧被掐断时如实告知，并说明实际用了哪个功能位
+                    aiTruncated
+                        ? UI.Text({
+                            text: '⚠ 输出可能被模型截断（实际功能位 ' + (aiFn || '未知') + '），可点「编辑后保存」再手动补全',
+                            style: 'labelSmall',
+                            color: '#C0392B',
+                        })
+                        : null,
+                    UI.Text({
+                        text: '共 ' + aiDraft.content.length + ' 字' + (aiContinued ? '（已自动续写一次）' : ''),
+                        style: 'labelSmall',
+                        color: colors.onSurfaceVariant || '#666666',
+                    }),
                     // 用 FlowRow 而不是 Row：窄屏会自动换行，不会把最后一个按钮截断
                     UI.FlowRow({
                         spacing: 8,
@@ -515,15 +544,38 @@ function build(ctx) {
     }));
     rowChildren.push(UI.Spacer({ width: 8 }));
     const stack = [];
-    // 提示挪到气泡条上方独立一行：1.2.1 之前它和 ScrollArea 同处一个 Row，
-    // 提示一长就把气泡压扁。
-    if (notice) {
-        stack.push(UI.Row({
-            fillMaxWidth: true,
-            padding: { start: 12, end: 12, top: 4, bottom: 2 },
-            content: [UI.Text({ text: notice, style: 'labelSmall', color: cPrimary, maxLines: 2 })],
-        }));
-    }
+    // 1.3.0 的问题：notice 和气泡条同处一个 Box（层叠容器，按数组顺序绘制），
+    // 气泡条画在后面把提示文字整个盖住，用户只看到半截字。
+    // 1.3.1 起 notice 改成「不参与布局」的浮层：
+    //   - align(bottomStart) + offset 向上平移，落在气泡条上方的空隙里
+    //   - offset 只做视觉平移，不改测量尺寸，所以它出现/消失都不会让输入框上下跳
+    //   - 加不透明底 + 胶囊形状，即使短暂重叠也读得清
+    const noticeOverlay = notice
+        ? UI.Box({
+            modifier: ctx.Modifier
+                .align('bottomStart')
+                .offset(0, -NOTICE_LIFT)
+                .zIndex(20),
+            content: [
+                UI.Surface({
+                    containerColor: cPrimary,
+                    shape: { type: 'pill' },
+                    content: UI.Row({
+                        verticalAlignment: 'center',
+                        padding: { start: 12, end: 12, top: 5, bottom: 5 },
+                        content: [
+                            UI.Text({
+                                text: notice,
+                                style: 'labelSmall',
+                                color: '#FFFFFF',
+                                maxLines: 1,
+                            }),
+                        ],
+                    }),
+                }),
+            ],
+        })
+        : null;
     if (picked.length) {
         stack.push(UI.Row({
             fillMaxWidth: true,
@@ -556,6 +608,9 @@ function build(ctx) {
         stack.push(menuPanel);
     if (holderPanel)
         stack.push(holderPanel);
+    // 浮层最后加入，保证画在所有面板之上
+    if (noticeOverlay)
+        stack.push(noticeOverlay);
     return UI.Box({ fillMaxWidth: true, content: stack });
 }
 exports.default = ComposerBar;
