@@ -11,13 +11,13 @@
 
 ## 下载
 
-- **最新版 [v1.3.0](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.3.0/com.bluefish.prompt_bubbles-1.3.0.toolpkg)** — `com.bluefish.prompt_bubbles-1.3.0.toolpkg`（99640 字节）
+- **最新版 [v1.3.1](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.3.1/com.bluefish.prompt_bubbles-1.3.1.toolpkg)** — `com.bluefish.prompt_bubbles-1.3.1.toolpkg`（111727 字节）
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases)
 
 v1.3.0 包 SHA256：
 
 ```
-5a298cceb535e74191b9571a657383a255adbfe50e68b04a2e5c82f0b68de324
+668d95dbb3b9a9140eec96443394387afb42ef45b43a7ef1f2fbf981ecc7dbb1
 ```
 
 也可以在 Operit 插件市场搜索「提示词气泡」安装。
@@ -42,6 +42,29 @@ v1.3.0 包 SHA256：
 - **管理页改完气泡条自动刷新**（v1.3.0）：存档带递增修订号，不用重启 Operit。
 - **AI 辅助**：「帮我写」可根据你的一句话、参考当前对话生成提示词；也能批量优化已有片段。
 - **分类、置顶、手动排序、实时搜索、JSON 导入导出**。
+
+## v1.3.1 更新内容
+
+### 修复
+
+1. **AI 生成内容被截断在半句**：1.3.0 只把 `finishReason === 'tool_call'` 当失败，`length` 被当成功放过去。现改为读 `finishReason` 并做断句检测（正文末尾没有收尾标点即判截断）。
+2. **三个回落功能位指向同一模型，回落等于没回落**：现把 `CHAT` 加进候选，跨 provider 才有真正回落。
+3. **提示词一上来要求四段长文，小模型写不完**：改成先出骨架——标题一行 + 角色/任务/约束/输出各一句。
+4. **预览卡只显示前 300 字**：改成全文可滚，一眼看出是模型截的还是界面截的。
+5. **状态提示被气泡条整个盖住**：`notice` 和气泡条同处一个 `UI.Box`（层叠容器），后画的把提示盖住了。现改为不参与布局的浮层（`align` + `offset` + `zIndex`），落在气泡条上方空隙里；`offset` 只做视觉平移不改测量尺寸，所以出现和消失都不会让输入框上下跳。
+6. **模型无视「不要用 Markdown」**：提示词明确禁止 + `splitTitle` 强制剥离 `##` 与 `**`。
+
+### 新增
+
+7. **截断时自动续写一次**：把已输出内容作为 `ASSISTANT` 轮喂回，让模型接着写，拼接时去掉重复片段。只续一次，防烧额度。
+8. **预览卡如实提示**：被截断时显示「⚠ 输出可能被模型截断（实际功能位 XXX）」，续写过会标注。
+9. **设置页新增「生成长度」三档**：短 120 字 / 标准 300 字 / 详细 600 字。
+10. **全部失败时逐条列出每个功能位的失败原因**，不再只报最后一个——否则用户只看到「连接失败」不知道是哪个 provider 挂了。
+11. **自检扩充到 18 项**。
+
+### 说明
+
+- 输出长度最终由「功能位」绑定的模型决定：宿主 `Chat.call` 的 `CallOptions` 只有 `functionType` / `turns` / `recordTokenUsage` / `enableThinking`，**没有 `maxTokens`**，插件无法设置 token 上限。
 
 ## v1.3.0 更新内容
 
@@ -152,9 +175,9 @@ python3 build_toolpkg.py   # 产物 → artifacts/，出包前会校验文档版
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.3.0` |
-| git tag | `v1.3.0` |
-| Release 附件名 | `com.bluefish.prompt_bubbles-1.3.0.toolpkg` |
+| `manifest.json` → `version` | `1.3.1` |
+| git tag | `v1.3.1` |
+| Release 附件名 | `com.bluefish.prompt_bubbles-1.3.1.toolpkg` |
 
 自查：
 
@@ -168,7 +191,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [提示词气泡](plugins/packages/external/com.bluefish.prompt_bubbles/README.md) | `com.bluefish.prompt_bubbles` | 1.3.0 | 常用提示词存成气泡，内嵌聊天输入框上方，点一下即用 |
+| [提示词气泡](plugins/packages/external/com.bluefish.prompt_bubbles/README.md) | `com.bluefish.prompt_bubbles` | 1.3.1 | 常用提示词存成气泡，内嵌聊天输入框上方，点一下即用 |
 
 ## 反馈
 
