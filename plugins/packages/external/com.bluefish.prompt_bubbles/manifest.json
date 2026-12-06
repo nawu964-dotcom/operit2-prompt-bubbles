@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.bluefish.prompt_bubbles",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "api_version": "2.0.0",
   "main": "main.js",
   "public_api": "src/channel-api.ts",
@@ -10,8 +10,8 @@
     "en": "Prompt Bubbles"
   },
   "description": {
-    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 直接发送、一键新建对话，以及分类、置顶、搜索与 JSON 导入导出；状态提示可在设置里自行开关。新增 AI 辅助：「帮我写」可根据你的一句话、参考当前对话生成提示词；也能批量优化已有片段。\n\n开源仓库（源码全部公开）：https://github.com/nawu964-dotcom/operit2-prompt-bubbles\n欢迎在仓库 Issue 里提建议、报问题，或者在插件市场留言，我会看。\n\n说明：「插入对话框」功能暂时无法实现。",
-    "en": "Save frequently used prompts as capsule bubbles and use them in one tap: inline above the chat input, or managed from a sidebar page. Copy / send, one-tap new chat, categories, pinning, search and JSON import-export; the tap toast can be toggled in settings.\n\nOpen source: https://github.com/nawu964-dotcom/operit2-prompt-bubbles\nIssues and suggestions are welcome.\n\nNote: direct insertion into the chat input is not available for now."
+    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 插入 / 直接发送、一键新建对话，以及分类、置顶、搜索与 JSON 导入导出。v1.3.0 新增：长按气泡出二级菜单、勾选 2–3 条组合插入、{{日期}} 这类变量占位符、最近使用排序，管理页改完气泡条自动刷新。也支持 AI 辅助「帮我写」与批量优化。\n\n说明：「插入对话框」功能暂时无法实现。",
+    "en": "Save frequently used prompts as capsule bubbles and use them in one tap: inline above the chat input, or managed from a sidebar page. Copy / insert / send, one-tap new chat, categories, pinning, search and JSON import-export; long-press a bubble for a secondary menu, pick 2-3 snippets for a combined insert, and use {{date}} style placeholders. AI assist: \"write it for me\" generates a prompt from one sentence plus the current chat, and you can batch-optimize existing snippets.\n\nNetworking: with AI assist enabled, the plugin sends the last N messages of the selected chat plus your request to the model you configured, through Operit. This is a network request and the content leaves your device. The plugin itself collects and uploads nothing else; snippets and settings stay on your device.\n\nOpen source: https://github.com/nawu964-dotcom/operit2-prompt-bubbles\nIssues and suggestions are welcome.\n\nNote: direct insertion into the chat input is not available for now."
   },
   "author": [
     "nawu964-dotcom"
@@ -27,10 +27,5 @@
       "mime": "image/svg+xml"
     }
   ],
-  "optional_requires": [
-    {
-      "id": "com.operit.character_cards",
-      "min_version": "0.1.0"
-    }
-  ]
+  "optional_requires": []
 }
