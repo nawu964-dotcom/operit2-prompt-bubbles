@@ -15,6 +15,7 @@ exports.SYSTEM_OPTIMIZE = exports.SYSTEM_WRITE = exports.AI_FUNCTION_TYPES = voi
 exports.readContext = readContext;
 exports.pickFunctionType = pickFunctionType;
 exports.callModel = callModel;
+exports.callModelAuto = callModelAuto;
 exports.splitTitle = splitTitle;
 /** 允许用来跑 AI 生成的功能位，按偏好排序。 */
 exports.AI_FUNCTION_TYPES = ['TITLE_GENERATION', 'SUMMARY', 'TRANSLATION'];
@@ -75,16 +76,15 @@ async function readContext(limit = 10) {
     }
 }
 /**
- * 探测哪个功能位在用指定模型。
+ * 按偏好顺序挑一个功能位去试。
  *
- * 宿主没有「列功能位绑定」的公开接口，所以这里无法精确匹配，
- * 只能按偏好顺序回落。界面会显示实际使用的功能位，不做隐瞒。
- * @param want 对话里探测到的模型名
- * @returns 可用的功能位
+ * 宿主没有「列功能位绑定」的公开接口，也没有「指定 modelId」的入口，
+ * 所以这里只能按固定优先级回落，界面如实显示实际成功的功能位。
+ * @param prefer 优先尝试的功能位
+ * @returns 实际使用的功能位
  */
-function pickFunctionType(want) {
-    void want;
-    return exports.AI_FUNCTION_TYPES[0];
+function pickFunctionType(prefer) {
+    return exports.AI_FUNCTION_TYPES.indexOf(prefer) >= 0 ? prefer : exports.AI_FUNCTION_TYPES[0];
 }
 /** 把 Promise 包一层超时。 */
 function withTimeout(task, ms) {
@@ -132,6 +132,31 @@ async function callModel(system, user, functionType) {
         return { ok: false, text: '', reason: message, functionType: used };
     }
 }
+/**
+ * 依次尝试多个功能位，第一个成功即返回。
+ *
+ * 为什么不直接用 TITLE_GENERATION：那个功能位常被配成小 max_tokens 的小模型，
+ * 拿它跑 300 字正文容易被截断；而且一旦它没配好就一次失败、没有备选。
+ * @param system 系统提示词
+ * @param user 用户内容
+ * @param prefer 优先尝试的功能位
+ * @returns 生成结果，带实际成功的 functionType 与已尝试列表 tried
+ */
+async function callModelAuto(system, user, prefer) {
+    const first = pickFunctionType(prefer);
+    const order = [first].concat(exports.AI_FUNCTION_TYPES.filter(name => name !== first));
+    const tried = [];
+    let lastReason = '没有可用的功能位';
+    for (const fnType of order) {
+        tried.push(fnType);
+        const result = await callModel(system, user, fnType);
+        if (result.ok) {
+            return { ...result, functionType: fnType, tried };
+        }
+        lastReason = result.reason || '未知错误';
+    }
+    return { ok: false, text: '', reason: lastReason, functionType: first, tried };
+}
 /** 「帮我写」的系统提示词。 */
 exports.SYSTEM_WRITE = [
     '你是提示词工程师。把用户的一句话需求，扩写成一条可直接复用的提示词片段。',
@@ -160,7 +185,10 @@ function splitTitle(text, fallback) {
     let title = '';
     let start = 0;
     const first = (lines[0] || '').trim();
-    const matched = first.match(/^\**\s*标题\s*[:：]\s*(.+?)\**$/);
+    // 兼容模型爱用的三种写法：
+    //   标题：xxx      标题: xxx      **标题：** xxx
+    // 结尾的 ** 要一并吃掉，否则标题会带着 "** " 前缀进界面。
+    const matched = first.match(/^\**\s*标题\s*[:：]\s*\**\s*(.+?)\s*\**$/);
     if (matched) {
         title = matched[1].trim();
         start = 1;
@@ -168,7 +196,7 @@ function splitTitle(text, fallback) {
     let content = lines.slice(start).join('\n').trim();
     if (!content)
         content = String(text || '').trim();
-    const cleaned = title.replace(/^[《「【\[]|[》」】\]]$/g, '').trim();
+    const cleaned = title.replace(/^\**\s*/, '').replace(/\s*\**$/, '').replace(/^[《「【\[]|[》」】\]]$/g, '').trim();
     return {
         title: (cleaned || fallback).slice(0, 30),
         content: content.slice(0, 4000),
