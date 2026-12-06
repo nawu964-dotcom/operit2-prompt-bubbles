@@ -11,6 +11,10 @@ const core_1 = require("./core");
 const storage_1 = require("./storage");
 const actions_1 = require("./actions");
 const ai_1 = require("./ai");
+/** 轮询存档 rev 的间隔（毫秒）。管理页改完数据后气泡条靠它自动刷新。 */
+const REV_POLL_MS = 1500;
+/** 触控目标最小边长（dp）。 */
+const TAP_MIN = 48;
 /**
  * 出错时的最小占位条。
  * @param ctx 渲染上下文
@@ -63,13 +67,58 @@ function build(ctx) {
     const [aiOpen, setAiOpen] = ctx.useState('barAiOpen', false);
     const [aiWant, setAiWant] = ctx.useState('barAiWant', '');
     const [aiBusy, setAiBusy] = ctx.useState('barAiBusy', false);
-    const [aiModel, setAiModel] = ctx.useState('barAiModel', '');
+    const [aiFn, setAiFn] = ctx.useState('barAiFn', '');
     const [aiDraft, setAiDraft] = ctx.useState('barAiDraft', null);
+    // 长按二级菜单：记下被长按的片段
+    const [menuFor, setMenuFor] = ctx.useState('barMenuFor', null);
+    // 组合插入：勾选的片段 id（最多 3 条）
+    const [picked, setPicked] = ctx.useState('barPicked', []);
+    // 占位符填写：待填的片段 + 变量名 + 已填的值
+    const [holders, setHolders] = ctx.useState('barHolders', null);
+    const [holderValues, setHolderValues] = ctx.useState('barHolderValues', {});
+    // 记录当前已知的 rev，用于轮询比对
+    const knownRev = ctx.useRef('barKnownRev', -1);
     ctx.useEffect('composer-bootstrap', () => {
         (0, storage_1.loadData)()
-            .then(saved => setData(saved))
+            .then(saved => {
+            setData(saved);
+            knownRev.current = saved.rev;
+        })
             .catch(() => setData((0, core_1.defaultData)()));
         return () => undefined;
+    }, []);
+    // 轮询 rev：管理页增删改图标/置顶后，气泡条不用重启就同步。
+    // 1.2.1 之前 slot 是 keepAlive:true 而 bootstrap 依赖是 []，
+    // 所以输入框上方那排永远是启动时的数据。
+    ctx.useEffect('composer-rev-poll', () => {
+        let stopped = false;
+        const tick = () => {
+            if (stopped)
+                return;
+            (0, storage_1.peekRev)()
+                .then(rev => {
+                if (stopped || rev < 0)
+                    return;
+                if (knownRev.current < 0) {
+                    knownRev.current = rev;
+                    return;
+                }
+                if (rev !== knownRev.current) {
+                    knownRev.current = rev;
+                    return (0, storage_1.loadData)().then(saved => {
+                        if (!stopped)
+                            setData(saved);
+                    });
+                }
+                return undefined;
+            })
+                .catch(() => undefined);
+        };
+        const timer = setInterval(tick, REV_POLL_MS);
+        return () => {
+            stopped = true;
+            clearInterval(timer);
+        };
     }, []);
     // ttl: notice auto clears after 5s
     ctx.useEffect('composer-notice-ttl', () => {
@@ -84,18 +133,100 @@ function build(ctx) {
     // 呈现方式未开启内嵌：同样零高度
     if (!(0, core_1.wantsComposer)(data.config))
         return UI.Box({ fillMaxWidth: true, height: 0 });
+    const toast = data.config.showToast !== false;
+    /** 记一次使用并落盘（usedCount / lastUsedAt）。 */
+    function touch(id) {
+        if (!data)
+            return;
+        const next = (0, core_1.markUsed)(data, id);
+        setData(next);
+        (0, storage_1.saveData)(next)
+            .then(saved => {
+            knownRev.current = saved.rev;
+        })
+            .catch(() => undefined);
+    }
     /**
-     * 执行片段动作并给出提示。
+     * 真正执行一个动作（文案已完成占位符替换）。
      * @param item 片段
+     * @param action 动作
+     * @param text 实际正文
      */
-    function fire(item) {
+    function exec(item, action, text) {
         setNotice('');
-        const toast = data ? data.config.showToast !== false : true;
-        (0, actions_1.runAction)(item, '', { showToast: toast })
-            .then(result => { if (toast)
-            setNotice(result.ok ? result.message : '失败：' + result.message); })
-            .catch((cause) => { if (toast)
-            setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))); });
+        const pseudo = { ...item, action };
+        (0, actions_1.currentChatId)()
+            .then(id => (0, actions_1.runAction)(pseudo, id, text))
+            .then(result => {
+            if (toast)
+                setNotice(result.ok ? result.message : '失败：' + result.message);
+            if (result.ok)
+                touch(item.id);
+        })
+            .catch((cause) => {
+            if (toast)
+                setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause)));
+        });
+    }
+    /**
+     * 触发片段：先看有没有需要用户填的占位符。
+     * @param item 片段
+     * @param action 动作
+     */
+    function fire(item, action) {
+        const act = action || item.action || 'copy';
+        const names = (0, core_1.extractPlaceholders)(item.content).filter(name => {
+            // 内置占位符（日期/时间）自动算，不用问用户
+            return name !== '日期' && name !== '时间';
+        });
+        if (!names.length) {
+            exec(item, act, (0, core_1.applyPlaceholders)(item.content, {}));
+            return;
+        }
+        setHolderValues({});
+        setHolders({ item, names, action: act });
+    }
+    /** 把占位符填好的文本送去执行。 */
+    function confirmHolders() {
+        if (!holders)
+            return;
+        const text = (0, core_1.applyPlaceholders)(holders.item.content, holderValues);
+        const target = holders.item;
+        const act = holders.action;
+        setHolders(null);
+        setHolderValues({});
+        exec(target, act, text);
+    }
+    /** 组合插入：把勾选的 2–3 条拼成一次插入。 */
+    function insertPicked() {
+        if (!data)
+            return;
+        const list = picked
+            .map(id => data.snippets.filter(item => item.id === id)[0])
+            .filter((item) => !!item);
+        if (!list.length) {
+            setNotice('先长按气泡勾选 2–3 条');
+            return;
+        }
+        const text = (0, core_1.joinSnippets)(list.map(item => ({ ...item, content: (0, core_1.applyPlaceholders)(item.content, {}) })));
+        setPicked([]);
+        setNotice('');
+        (0, actions_1.currentChatId)()
+            .then(id => (0, actions_1.runAction)({ ...list[0], action: 'insert' }, id, text))
+            .then(result => setNotice(result.ok ? result.message : '失败：' + result.message))
+            .catch((cause) => setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))));
+    }
+    /** 勾选 / 取消勾选（组合插入用，最多 3 条）。 */
+    function togglePick(id) {
+        if (picked.indexOf(id) >= 0) {
+            setPicked(picked.filter(item => item !== id));
+            return;
+        }
+        if (picked.length >= 3) {
+            setNotice('组合插入最多 3 条');
+            return;
+        }
+        setPicked(picked.concat([id]));
     }
     const limit = data.config.composerLimit > 0 ? data.config.composerLimit : 8;
     const snippets = (0, core_1.filterSnippets)(data, '', '全部', data.config).slice(0, limit);
@@ -108,14 +239,12 @@ function build(ctx) {
     }
     /** 是否开启 AI（设置里关掉后连气泡一起隐藏）。 */
     const aiEnabled = data.config.aiEnabled !== false;
-    /** 打开「帮我写」面板，顺手探一下当前对话的模型。 */
+    /** 打开「帮我写」面板。 */
     function openAi() {
         setNotice('');
         setAiDraft(null);
+        setAiFn('');
         setAiOpen(true);
-        (0, ai_1.readContext)(3)
-            .then(found => setAiModel(found.modelName || ''))
-            .catch(() => setAiModel(''));
     }
     /** 生成提示词。 */
     function generate() {
@@ -127,14 +256,13 @@ function build(ctx) {
         const ctxLimit = data ? data.config.aiContextLimit || 10 : 10;
         (0, ai_1.readContext)(ctxLimit)
             .then(async (found) => {
-            const fnType = (0, ai_1.pickFunctionType)(found.modelName);
             const user = found.transcript
                 ? '当前对话上下文（仅供参考）：\n' + found.transcript + '\n\n我的需求：' + want
                 : '我的需求：' + want;
-            const result = await (0, ai_1.callModel)(ai_1.SYSTEM_WRITE, user, fnType);
-            setAiModel(found.modelName || '');
+            const result = await (0, ai_1.callModelAuto)(ai_1.SYSTEM_WRITE, user, ai_1.AI_FUNCTION_TYPES[0]);
+            setAiFn(result.functionType || '');
             if (!result.ok) {
-                setNotice('生成失败：' + (result.reason || '未知错误'));
+                setNotice('生成失败：' + (result.reason || '未知错误') + '（已试：' + (result.tried || []).join(' → ') + '）');
                 return;
             }
             const parsed = (0, ai_1.splitTitle)(result.text, want.slice(0, 15));
@@ -171,7 +299,9 @@ function build(ctx) {
             .then(() => setNotice('已复制到剪贴板'))
             .catch(() => setNotice('复制失败'));
     }
-    /** ✨ 帮我写气泡（常驻，可在设置里关掉）。 */
+    /** 按钮统一样式：保证 48dp 触控目标。 */
+    const tap = ctx.Modifier.defaultMinSize(TAP_MIN, TAP_MIN);
+    /** ✨ 帮我写气泡（常驻，可在设置里关掉）。尺寸与 1.2.1 完全一致。 */
     const aiPill = UI.Surface({
         key: 'bar-pill-ai',
         containerColor: cPrimary,
@@ -204,20 +334,23 @@ function build(ctx) {
                         onValueChange: (value) => setAiWant(value),
                     }),
                     UI.Text({
-                        text: '使用模型：' +
-                            (aiModel || '本机已配置的功能模型') +
-                            '｜参考本对话最近 ' +
-                            (data.config.aiContextLimit || 10) +
-                            ' 条',
+                        text: '调用功能位：' + (aiFn || '由 Operit 决定') +
+                            '（实际模型由 Operit 指派，可能与你当前对话的模型不同）｜参考本对话最近 ' +
+                            (data.config.aiContextLimit || 10) + ' 条',
                         style: 'labelSmall',
                         color: cOnSurface,
                     }),
-                    UI.Row({
+                    UI.FlowRow({
                         spacing: 8,
-                        verticalAlignment: 'center',
+                        runSpacing: 8,
+                        fillMaxWidth: true,
                         content: [
-                            UI.Button({ text: aiBusy ? '生成中…' : '生成', onClick: aiBusy ? () => undefined : generate }),
-                            UI.Button({ text: '取消', onClick: () => setAiOpen(false) }),
+                            UI.Button({
+                                text: aiBusy ? '生成中…' : '生成',
+                                modifier: tap,
+                                onClick: aiBusy ? () => undefined : generate,
+                            }),
+                            UI.Button({ text: '取消', modifier: tap, onClick: () => setAiOpen(false) }),
                         ],
                     }),
                 ],
@@ -241,12 +374,83 @@ function build(ctx) {
                         runSpacing: 8,
                         fillMaxWidth: true,
                         content: [
-                            UI.Button({ text: '复制到剪贴板', onClick: copyDraft }),
-                            UI.Button({ text: '编辑后保存', onClick: editDraft }),
-                            UI.Button({ text: '丢弃', onClick: () => setAiDraft(null) }),
+                            UI.Button({ text: '复制到剪贴板', modifier: tap, onClick: copyDraft }),
+                            UI.Button({ text: '编辑后保存', modifier: tap, onClick: editDraft }),
+                            UI.Button({ text: '丢弃', modifier: tap, onClick: () => setAiDraft(null) }),
                         ],
                     }),
                 ],
+            }),
+        })
+        : null;
+    /** 长按二级菜单：复制 / 插入 / 发送 / 编辑。 */
+    const menuPanel = menuFor
+        ? UI.Surface({
+            key: 'bar-menu',
+            containerColor: cSurface,
+            content: UI.Column({
+                padding: { start: 12, end: 12, top: 10, bottom: 10 },
+                spacing: 8,
+                content: [
+                    UI.Text({ text: '「' + menuFor.title + '」要做什么', style: 'labelMedium', color: cPrimary }),
+                    UI.FlowRow({
+                        spacing: 8,
+                        runSpacing: 8,
+                        fillMaxWidth: true,
+                        content: [
+                            UI.Button({ text: '复制', modifier: tap, onClick: () => { const t = menuFor; setMenuFor(null); fire(t, 'copy'); } }),
+                            UI.Button({ text: '插入', modifier: tap, onClick: () => { const t = menuFor; setMenuFor(null); fire(t, 'insert'); } }),
+                            UI.Button({ text: '发送', modifier: tap, onClick: () => { const t = menuFor; setMenuFor(null); fire(t, 'send'); } }),
+                            UI.Button({
+                                text: picked.indexOf(menuFor.id) >= 0 ? '取消勾选' : '加入组合',
+                                modifier: tap,
+                                onClick: () => { const t = menuFor; setMenuFor(null); togglePick(t.id); },
+                            }),
+                            UI.Button({
+                                text: '编辑',
+                                modifier: tap,
+                                onClick: () => {
+                                    const t = menuFor;
+                                    setMenuFor(null);
+                                    (0, storage_1.writeDraft)({ title: t.title, content: t.content })
+                                        .then(ok => setNotice(ok ? '已送去编辑：点侧边栏「提示词气泡」继续' : '送去编辑失败'))
+                                        .catch(() => setNotice('送去编辑失败'));
+                                },
+                            }),
+                            UI.Button({ text: '关闭', modifier: tap, onClick: () => setMenuFor(null) }),
+                        ],
+                    }),
+                ],
+            }),
+        })
+        : null;
+    /** 占位符填写面板。 */
+    const holderPanel = holders
+        ? UI.Surface({
+            key: 'bar-holders',
+            containerColor: cSurface,
+            content: UI.Column({
+                padding: { start: 12, end: 12, top: 10, bottom: 10 },
+                spacing: 8,
+                content: []
+                    .concat([UI.Text({ text: '「' + holders.item.title + '」里有变量要填', style: 'labelMedium', color: cPrimary })], holders.names.map(name => UI.TextField({
+                    key: 'bar-holder-' + name,
+                    label: name,
+                    value: holderValues[name] || '',
+                    onValueChange: (value) => setHolderValues({ ...holderValues, [name]: value }),
+                    singleLine: true,
+                    fillMaxWidth: true,
+                })), [
+                    UI.FlowRow({
+                        spacing: 8,
+                        runSpacing: 8,
+                        fillMaxWidth: true,
+                        content: [
+                            UI.Button({ text: '填好了', modifier: tap, onClick: confirmHolders }),
+                            UI.Button({ text: '取消', modifier: tap, onClick: () => setHolders(null) }),
+                        ],
+                    }),
+                ]),
             }),
         })
         : null;
@@ -265,43 +469,93 @@ function build(ctx) {
             ],
         }),
     });
-    const pills = snippets.map(item => UI.Surface({
-        key: 'bar-pill-' + item.id,
-        containerColor: cSurface,
-        shape: { type: 'pill' },
-        onClick: () => fire(item),
-        content: UI.Row({
-            verticalAlignment: 'center',
-            padding: { start: 10, end: 6, top: 6, bottom: 6 },
-            content: [
-                UI.Icon({ name: item.icon || 'ChatBubble', size: 14, tint: item.pinned ? cPrimary : cOnSurface }),
-                UI.Spacer({ width: 5 }),
-                UI.Text({ text: item.title, style: 'labelMedium' }),
-            ],
-        }),
-    }));
+    const pills = snippets.map(item => {
+        const isPicked = picked.indexOf(item.id) >= 0;
+        return UI.Surface({
+            key: 'bar-pill-' + item.id,
+            containerColor: isPicked ? cPrimary : cSurface,
+            shape: { type: 'pill' },
+            // 单击走 Surface.onClick（1.2.1 已实测可用）；
+            // 长按单独挂 tapGestures.onLongPress 出二级菜单，两者互不抢手势。
+            // 不加 defaultMinSize：1.2.1 的胶囊高度由 padding 6 + 文字自然决定，
+            // 强行 48dp 会把整条气泡栏撑高、下方留大块空白。
+            modifier: ctx.Modifier.tapGestures({
+                onLongPress: () => setMenuFor(item),
+            }),
+            onClick: () => fire(item),
+            content: UI.Row({
+                verticalAlignment: 'center',
+                padding: { start: 10, end: 6, top: 6, bottom: 6 },
+                content: [
+                    UI.Icon({
+                        name: isPicked ? 'Check' : item.icon || 'ChatBubble',
+                        size: 14,
+                        tint: isPicked ? '#FFFFFF' : item.pinned ? cPrimary : cOnSurface,
+                    }),
+                    UI.Spacer({ width: 5 }),
+                    isPicked
+                        ? UI.Text({ text: item.title, style: 'labelMedium', color: '#FFFFFF' })
+                        : UI.Text({ text: item.title, style: 'labelMedium' }),
+                ],
+            }),
+        });
+    });
+    // 1.3.0 曾在这里加过一个常驻「⋯」按钮用来提示「超出条数」，
+    // 实测是多余按键（气泡栏本身可横向滑动），已整段删除，不留替代按钮。
+    // 条数档位仍在设置页可调，超出部分横向滑动即可看到。
     const rowChildren = [UI.Spacer({ width: 8 })];
     rowChildren.push(UI.ScrollArea({
         axis: 'horizontal',
         weight: 1,
-        content: UI.Row({ spacing: 6, verticalAlignment: 'center', content: [newChatPill].concat(pills, aiEnabled ? [aiPill] : []) }),
+        content: UI.Row({
+            spacing: 6,
+            verticalAlignment: 'center',
+            content: [newChatPill].concat(pills, aiEnabled ? [aiPill] : []),
+        }),
     }));
-    if (notice) {
-        rowChildren.push(UI.Text({ text: notice, style: 'labelSmall', color: cPrimary, maxLines: 1 }));
-    }
     rowChildren.push(UI.Spacer({ width: 8 }));
-    const stack = [
-        UI.Row({
+    const stack = [];
+    // 提示挪到气泡条上方独立一行：1.2.1 之前它和 ScrollArea 同处一个 Row，
+    // 提示一长就把气泡压扁。
+    if (notice) {
+        stack.push(UI.Row({
+            fillMaxWidth: true,
+            padding: { start: 12, end: 12, top: 4, bottom: 2 },
+            content: [UI.Text({ text: notice, style: 'labelSmall', color: cPrimary, maxLines: 2 })],
+        }));
+    }
+    if (picked.length) {
+        stack.push(UI.Row({
             fillMaxWidth: true,
             verticalAlignment: 'center',
-            padding: { top: 6, bottom: 6 },
-            content: rowChildren,
-        }),
-    ];
+            padding: { start: 12, end: 12, top: 4, bottom: 2 },
+            content: [
+                UI.Box({
+                    weight: 1,
+                    content: [
+                        UI.Text({ text: '已选 ' + picked.length + ' 条，可拼成一次插入', style: 'labelSmall', color: cOnSurface }),
+                    ],
+                }),
+                UI.Button({ text: '组合插入', modifier: tap, onClick: insertPicked }),
+                UI.Spacer({ width: 6 }),
+                UI.Button({ text: '清空', modifier: tap, onClick: () => setPicked([]) }),
+            ],
+        }));
+    }
+    stack.push(UI.Row({
+        fillMaxWidth: true,
+        verticalAlignment: 'center',
+        padding: { top: 6, bottom: 6 },
+        content: rowChildren,
+    }));
     if (aiEnabled && aiPanel)
         stack.push(aiPanel);
     if (aiEnabled && aiPreview)
         stack.push(aiPreview);
+    if (menuPanel)
+        stack.push(menuPanel);
+    if (holderPanel)
+        stack.push(holderPanel);
     return UI.Box({ fillMaxWidth: true, content: stack });
 }
 exports.default = ComposerBar;
