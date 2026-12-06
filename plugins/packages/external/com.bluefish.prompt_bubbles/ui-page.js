@@ -783,6 +783,28 @@ function build(ctx) {
                 UI.Text({ text: '当前 ' + (data.config.aiContextLimit || 10), style: 'bodySmall', color: cPrimary }),
             ],
         }),
+        // 1.3.1：生成长度档位。只改提示词措辞——宿主的 Chat.call 没有 maxTokens 参数，
+        // 真正掐断你的是功能位绑定模型的输出上限，不是这里。
+        UI.Row({
+            spacing: 10,
+            verticalAlignment: 'center',
+            content: [
+                UI.Text({ text: '生成长度', style: 'bodyMedium' }),
+                UI.Button({ text: '短', modifier: tap, onClick: () => persist((0, core_1.updateConfig)(data, { aiLength: 'short' }), '生成长度：短') }),
+                UI.Button({ text: '标准', modifier: tap, onClick: () => persist((0, core_1.updateConfig)(data, { aiLength: 'normal' }), '生成长度：标准') }),
+                UI.Button({ text: '详细', modifier: tap, onClick: () => persist((0, core_1.updateConfig)(data, { aiLength: 'detail' }), '生成长度：详细') }),
+                UI.Text({
+                    text: '当前 ' + (data.config.aiLength === 'short' ? '短' : data.config.aiLength === 'detail' ? '详细' : '标准'),
+                    style: 'bodySmall',
+                    color: cPrimary,
+                }),
+            ],
+        }),
+        UI.Text({
+            text: '输出长度最终由「功能位」绑定的模型决定；被截断时插件会自动续写一次并如实提示。',
+            style: 'bodySmall',
+            color: cDim,
+        }),
         UI.FlowRow({
             spacing: 8,
             runSpacing: 8,
