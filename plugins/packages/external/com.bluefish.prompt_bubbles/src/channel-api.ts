@@ -104,12 +104,12 @@ export async function exportJson(): Promise<string> {
 /**
  * 导入片段 JSON（合并模式）。
  * @param text JSON 文本
- * @returns 实际新增条数
+ * @returns 导入结果：新增 / 覆盖 / 跳过条数
  */
-export async function importJson(text: string): Promise<number> {
+export async function importJson(text: string): Promise<{ added: number; updated: number; skipped: number }> {
   const result = importPayload(await loadData(), text, 'merge');
   await saveData(result.data);
-  return result.count;
+  return { added: result.added, updated: result.updated, skipped: result.skipped };
 }
 
 /**
