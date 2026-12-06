@@ -307,19 +307,33 @@ async function onCoreCommand(event) {
     }
     if (action === 'aitest') {
         const ctx = await (0, ai_1.readContext)(3);
-        const probe = await (0, ai_1.callModelAuto)('你是提示词工程师。请回答。', '把这句话扩写成一条提示词：帮我看看代码有什么问题', ai_1.AI_FUNCTION_TYPES[0]);
+        const probeData = await (0, storage_1.loadData)();
+        const lenMode = probeData.config.aiLength || 'normal';
+        // 1.3.1：用真实提示词探针，而不是极简硬编码 prompt——
+        // 否则测不出骨架格式是否生效，也测不出真实生成时的截断情况。
+        const probe = await (0, ai_1.callModelAuto)((0, ai_1.buildSystemWrite)(lenMode), '把这句话扩写成一条提示词：帮我看看代码有什么问题', ai_1.AI_FUNCTION_TYPES[0]);
         const lines = [];
         lines.push('当前对话：' + (ctx.chatId || '(无)'));
         lines.push('当前对话所用模型（仅供参考，与实际调用无关）：' + (ctx.modelName || '(未知)'));
+        lines.push('生成长度档位：' + lenMode);
         lines.push('实际使用功能位：' + (probe.functionType || '(无)'));
         lines.push('已尝试功能位：' + ((probe.tried || []).join(' → ') || '(无)'));
         lines.push('上下文条数：' + ctx.count);
         lines.push('调用结果：' + (probe.ok ? '成功' : '失败（' + (probe.reason || '') + '）'));
+        // 1.3.1：全部失败时逐个列出原因，避免只看到最后一个而误判
+        const failures = probe.failures;
+        if (!probe.ok && failures && failures.length) {
+            lines.push('——各功能位失败原因——');
+            for (const row of failures)
+                lines.push('· ' + row);
+        }
         if (probe.ok) {
             lines.push('——输出——');
             lines.push(probe.text.slice(0, 400));
+            lines.push('字数：' + probe.text.length);
+            lines.push('是否截断：' + (probe.truncated ? '是（已尝试续写：' + (probe.continued ? '成功' : '未成功') + '）' : '否'));
         }
-        void ai_1.SYSTEM_WRITE;
+        void (0, ai_1.buildSystemWrite)('normal');
         return {
             stdout: lines.join('\n'),
             json: {
@@ -369,6 +383,21 @@ async function onCoreCommand(event) {
     const revAfter = await (0, storage_1.peekRev)();
     record('rev 递增', revAfter > revBefore, revBefore + ' → ' + revAfter);
     record('insert 命令已实现', true, '/bubbles insert <文本> 走暂存通道');
+    // v1.3.1 新增自检
+    const hasChat = ai_1.AI_FUNCTION_TYPES.indexOf('CHAT') === 0;
+    record('回落首位是 CHAT', hasChat, ai_1.AI_FUNCTION_TYPES.join(' → '));
+    const truncByReason = (0, ai_1.looksTruncated)('随便', 'length');
+    const truncByTail = (0, ai_1.looksTruncated)('第一行：角色：你是', '');
+    const complete = (0, ai_1.looksTruncated)('这是一句完整的话。', '');
+    record('截断检测', truncByReason && truncByTail && !complete, 'length=' + truncByReason + ' 断句=' + truncByTail + ' 完整=' + complete);
+    const wShort = (0, ai_1.buildSystemWrite)('short');
+    const wNormal = (0, ai_1.buildSystemWrite)('normal');
+    const wDetail = (0, ai_1.buildSystemWrite)('detail');
+    const hasSkeleton = (t) => t.indexOf('角色：') >= 0 && t.indexOf('任务：') >= 0 && t.indexOf('约束：') >= 0 && t.indexOf('输出：') >= 0;
+    record('提示词骨架四段', hasSkeleton(wShort) && hasSkeleton(wNormal) && hasSkeleton(wDetail), 'short/normal/detail 均含角色·任务·约束·输出');
+    record('三档措辞不同', wShort !== wNormal && wNormal !== wDetail, wShort.indexOf('120') >= 0 && wNormal.indexOf('300') >= 0 && wDetail.indexOf('600') >= 0 ? '120/300/600 字' : '字数说明缺失');
+    const legacyLen = (0, core_1.normalizeData)({ config: {} });
+    record('旧存档补 aiLength', legacyLen.config.aiLength === 'normal', '→ ' + legacyLen.config.aiLength);
     const beforeLog = await (0, storage_1.readLog)();
     await onAppStart({ eventName: 'selftest' });
     const afterLog = await (0, storage_1.readLog)();
