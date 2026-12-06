@@ -76,6 +76,7 @@ function defaultConfig() {
         aiEnabled: true,
         aiContextLimit: 10,
         sortMode: 'manual',
+        aiLength: 'normal',
     };
 }
 /** 内置片段：可编辑、可删除。 */
@@ -206,6 +207,8 @@ function normalizeData(raw) {
     const migrated = known ? rawMode : exports.LEGACY_MODE_MAP[rawMode] ?? 'page';
     const rawSort = str(rawConfig.sortMode);
     const sortMode = rawSort === 'recent' ? 'recent' : 'manual';
+    const rawLen = str(rawConfig.aiLength);
+    const aiLength = rawLen === 'short' || rawLen === 'detail' ? rawLen : 'normal';
     return {
         version: 1,
         snippets,
@@ -221,6 +224,7 @@ function normalizeData(raw) {
                 ? Math.min(30, Math.max(3, Number(rawConfig.aiContextLimit)))
                 : 10,
             sortMode,
+            aiLength,
         },
     };
 }
