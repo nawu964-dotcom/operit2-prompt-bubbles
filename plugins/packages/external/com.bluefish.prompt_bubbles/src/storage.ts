@@ -83,15 +83,42 @@ export async function loadData(): Promise<BubblesData> {
 }
 
 /**
- * 写入存档（写前统一归一化）。
+ * 写入存档（写前统一归一化，并让 rev 自增）。
+ *
+ * rev 是给气泡条轮询用的：管理页任何一次落盘都会让 rev 变大，
+ * 气泡条发现 rev 变了就重新 loadData，不需要重启 Operit。
  * @param data 存档
  * @returns 归一化后的存档
  */
 export async function saveData(data: BubblesData): Promise<BubblesData> {
   const dir = await resolveDir();
   const payload = normalizeData(data);
+  // 先读回磁盘上的 rev，取两者较大值再 +1，避免并发写入时 rev 回退
+  let onDisk = 0;
+  try {
+    const text = (await readText(dir + '/' + DATA_FILE)).trim();
+    if (text) onDisk = Number((JSON.parse(text) as { rev?: unknown }).rev) || 0;
+  } catch {
+    onDisk = 0;
+  }
+  payload.rev = Math.max(payload.rev, onDisk) + 1;
   await Tools.Files.write(dir + '/' + DATA_FILE, JSON.stringify(payload, null, 2));
   return payload;
+}
+
+/**
+ * 只读 rev，不解析整份存档（气泡条每秒轮询用，尽量便宜）。
+ * @returns 当前 rev；读不到返回 -1
+ */
+export async function peekRev(): Promise<number> {
+  try {
+    const dir = await resolveDir();
+    const text = (await readText(dir + '/' + DATA_FILE)).trim();
+    if (!text) return -1;
+    return Number((JSON.parse(text) as { rev?: unknown }).rev) || 0;
+  } catch {
+    return -1;
+  }
 }
 
 /**
