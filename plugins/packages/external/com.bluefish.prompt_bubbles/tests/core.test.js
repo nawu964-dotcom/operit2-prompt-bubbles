@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const core = require('../dist-test/core.js');
+const ai = require('../dist-test/ai.js');
 
 test('内置片段与默认配置可用', () => {
   const data = core.defaultData();
@@ -40,10 +41,50 @@ test('导出 / 导入往返，以及重复导入去重', () => {
   assert.strictEqual(parsed.snippets.length, data.snippets.length);
 
   const into = core.importPayload({ version: 1, snippets: [], config: core.defaultConfig() }, json, 'merge');
-  assert.strictEqual(into.count, data.snippets.length);
+  assert.strictEqual(into.added, data.snippets.length);
+  assert.strictEqual(into.updated, 0);
+  assert.strictEqual(into.skipped, 0);
 
   const again = core.importPayload(data, json, 'merge');
-  assert.strictEqual(again.count, 0, '同内容再导入应为 0 条新增');
+  assert.strictEqual(again.added, 0, '同内容再导入应为 0 条新增');
+  assert.strictEqual(again.updated, data.snippets.length, '同 id 应计入覆盖');
+  assert.strictEqual(again.skipped, 0);
+});
+
+test('导入分别报出 新增 / 覆盖 / 跳过', () => {
+  const base = {
+    version: 1,
+    rev: 0,
+    snippets: [
+      { id: 'a', title: '甲', content: 'old', category: '', icon: 'ChatBubble', action: 'copy', pinned: false },
+      { id: 'b', title: '乙', content: 'keep', category: '', icon: 'ChatBubble', action: 'copy', pinned: false },
+    ],
+    config: core.defaultConfig(),
+  };
+  const incoming = JSON.stringify({
+    snippets: [
+      { id: 'a', title: '甲', content: 'new' },        // 同 id -> 覆盖
+      { id: 'c', title: '乙', content: 'dup' },        // 同标题不同 id -> 跳过
+      { id: 'd', title: '丙', content: 'fresh' },      // 全新 -> 新增
+    ],
+  });
+  const result = core.importPayload(base, incoming, 'merge');
+  assert.strictEqual(result.added, 1, '新增应为 1');
+  assert.strictEqual(result.updated, 1, '覆盖应为 1');
+  assert.strictEqual(result.skipped, 1, '跳过应为 1');
+  assert.strictEqual(result.data.snippets.filter(s => s.id === 'a')[0].content, 'new', '同 id 应被覆盖');
+  assert.strictEqual(result.data.snippets.filter(s => s.id === 'b').length, 1, '同标题不应新增');
+  assert.strictEqual(result.data.snippets.length, 3);
+});
+
+test('replace 模式全量覆盖并计入新增', () => {
+  const data = core.defaultData();
+  const incoming = JSON.stringify({ snippets: [{ id: 'z', title: '唯一', content: 'x' }] });
+  const result = core.importPayload(data, incoming, 'replace');
+  assert.strictEqual(result.added, 1);
+  assert.strictEqual(result.updated, 0);
+  assert.strictEqual(result.skipped, 0);
+  assert.strictEqual(result.data.snippets.length, 1);
 });
 
 test('非法 JSON 抛错', () => {
@@ -77,10 +118,12 @@ test('增删改与移动片段', () => {
   const firstId = data.snippets[0].id;
   const secondId = data.snippets[1].id;
 
-  data = core.moveSnippet(data, secondId, 'up');
-  assert.strictEqual(data.snippets[0].id, secondId, '上移应生效');
+  // 默认 keepPinnedFirst=true，只能同组内移动；内置前两条都是置顶，同组可换
+  const up = core.moveSnippet(data, secondId, 'up', true);
+  assert.strictEqual(up.moved, true, '同组内上移应生效');
+  assert.strictEqual(up.data.snippets[0].id, secondId, '上移应生效');
 
-  data = core.setPinned(data, firstId, true);
+  data = core.setPinned(up.data, firstId, true);
   assert.strictEqual(data.snippets.filter(s => s.id === firstId)[0].pinned, true);
 
   data = core.removeSnippet(data, firstId);
@@ -94,9 +137,199 @@ test('增删改与移动片段', () => {
   assert.strictEqual(data.snippets.filter(s => s.id === 'custom-1')[0].title, '改过名');
 });
 
+test('置顶优先时跨组移动被拒绝并报 moved=false', () => {
+  const data = {
+    version: 1,
+    rev: 0,
+    snippets: [
+      { id: 'p1', title: '置顶1', content: '', category: '', icon: 'ChatBubble', action: 'copy', pinned: true },
+      { id: 'n1', title: '普通1', content: '', category: '', icon: 'ChatBubble', action: 'copy', pinned: false },
+    ],
+    config: core.defaultConfig(),
+  };
+  const cross = core.moveSnippet(data, 'n1', 'up', true);
+  assert.strictEqual(cross.moved, false, '非置顶项不能越到置顶项之前');
+  assert.strictEqual(cross.data.snippets[0].id, 'p1', '顺序不变');
+
+  const free = core.moveSnippet(data, 'n1', 'up', false);
+  assert.strictEqual(free.moved, true, '关掉置顶优先后允许跨组移动');
+});
+
+test('记录使用次数与时间', () => {
+  let data = core.defaultData();
+  const id = data.snippets[0].id;
+  data = core.markUsed(data, id, 1000);
+  assert.strictEqual(data.snippets.filter(s => s.id === id)[0].usedCount, 1);
+  assert.strictEqual(data.snippets.filter(s => s.id === id)[0].lastUsedAt, 1000);
+  data = core.markUsed(data, id, 2000);
+  const row = data.snippets.filter(s => s.id === id)[0];
+  assert.strictEqual(row.usedCount, 2);
+  assert.strictEqual(row.lastUsedAt, 2000);
+});
+
+test('最近使用排序只在同组内生效', () => {
+  const list = [
+    { id: 'p1', title: 'P1', content: '', category: '', icon: 'ChatBubble', action: 'copy', pinned: true, usedCount: 1, lastUsedAt: 100 },
+    { id: 'n1', title: 'N1', content: '', category: '', icon: 'ChatBubble', action: 'copy', pinned: false, usedCount: 5, lastUsedAt: 900 },
+    { id: 'n2', title: 'N2', content: '', category: '', icon: 'ChatBubble', action: 'copy', pinned: false, usedCount: 2, lastUsedAt: 500 },
+  ];
+  const sorted = core.sortSnippets(list, true, 'recent');
+  assert.strictEqual(sorted[0].id, 'p1', '置顶项仍在最前');
+  assert.strictEqual(sorted[1].id, 'n1', '非置顶组内按最近使用倒序');
+  assert.strictEqual(sorted[2].id, 'n2');
+});
+
+test('旧存档补 usedCount / lastUsedAt / rev 默认值', () => {
+  const legacy = core.normalizeData({
+    snippets: [{ id: 'old', title: '旧条', content: 'c', category: '', icon: 'ChatBubble', action: 'copy', pinned: false }],
+    config: { mode: 'composer' },
+  });
+  assert.strictEqual(legacy.snippets[0].usedCount, 0);
+  assert.strictEqual(legacy.snippets[0].lastUsedAt, 0);
+  assert.strictEqual(legacy.rev, 0);
+  assert.strictEqual(legacy.config.sortMode, 'manual', '旧存档默认手工顺序');
+  // 不破坏既有数据
+  assert.strictEqual(legacy.snippets[0].title, '旧条');
+  assert.strictEqual(legacy.config.mode, 'composer');
+});
+
+test('占位符：提取去重、自动值、替换、留空保留', () => {
+  assert.deepStrictEqual(core.extractPlaceholders('{{日期}} {{主题}} {{日期}}'), ['日期', '主题']);
+  assert.deepStrictEqual(core.extractPlaceholders('没有占位符'), []);
+
+  const now = new Date(2026, 0, 2, 3, 4);
+  assert.strictEqual(core.builtinPlaceholder('日期', now), '2026-01-02');
+  assert.strictEqual(core.builtinPlaceholder('时间', now), '03:04');
+  assert.strictEqual(core.builtinPlaceholder('对话标题', now), null);
+
+  const filled = core.applyPlaceholders('{{日期}} {{主题}} {{未知}}', { 主题: '测试' }, now);
+  assert.strictEqual(filled, '2026-01-02 测试 {{未知}}', '内置自动填，未给值保留原样');
+
+  const kept = core.applyPlaceholders('{{主题}}', { 主题: '' }, now);
+  assert.strictEqual(kept, '{{主题}}', '留空则保留占位符');
+});
+
+test('组合插入按顺序用空行拼接', () => {
+  const joined = core.joinSnippets([
+    { content: '第一条' },
+    { content: '  ' },
+    { content: '第二条' },
+  ]);
+  assert.strictEqual(joined, '第一条\n\n第二条', '空内容应被跳过');
+});
+
+test('splitTitle 识别「**标题：** xxx」格式', () => {
+  const parsed = ai.splitTitle('**标题：** 排查代码问题\n正文第一行\n正文第二行', '兜底');
+  assert.strictEqual(parsed.title, '排查代码问题');
+  assert.strictEqual(parsed.content, '正文第一行\n正文第二行');
+});
+
+test('splitTitle 识别「标题: xxx / 正文: ...」格式', () => {
+  const parsed = ai.splitTitle('标题: 写交接文档\n正文: 先写目标，再写已完成。', '兜底');
+  assert.strictEqual(parsed.title, '写交接文档');
+  assert.ok(parsed.content.indexOf('先写目标') >= 0, '正文应保留');
+});
+
+test('splitTitle 无标题时用兜底', () => {
+  const parsed = ai.splitTitle('直接就是正文，没有标题行', '我的需求');
+  assert.strictEqual(parsed.title, '我的需求');
+  assert.strictEqual(parsed.content, '直接就是正文，没有标题行');
+});
+
 test('分类收集去重且保序', () => {
   const data = core.defaultData();
   const cats = core.categoriesOf(data);
   assert.ok(cats.length > 0);
   assert.strictEqual(new Set(cats).size, cats.length, '分类不应重复');
+});
+
+test('图标选项带中文名且都是合法 Material 名', () => {
+  assert.ok(core.ICON_CHOICES.length >= 12);
+  assert.ok(core.ICON_CHOICES.every(c => c.icon && c.label), '每项都要有图标名与中文名');
+  assert.ok(core.ICON_CHOICES.every(c => /^[A-Z][A-Za-z]+$/.test(c.icon)), '图标名必须是 PascalCase');
+});
+
+test('气泡条条数档位与默认值', () => {
+  assert.deepStrictEqual(Array.from(core.COMPOSER_LIMITS), [5, 8, 12]);
+  assert.strictEqual(core.defaultConfig().composerLimit, 8);
+});
+// ===== 1.3.1 新增测试 =====
+
+test('1.3.1 CHAT 在候选功能位里且排在最前', () => {
+  assert.ok(ai.AI_FUNCTION_TYPES.indexOf('CHAT') === 0, 'CHAT 应排第一');
+  assert.ok(ai.AI_FUNCTION_TYPES.length >= 4);
+});
+
+test('1.3.1 looksTruncated 识别 length 与断句', () => {
+  // finishReason=length 一律判截断
+  assert.strictEqual(ai.looksTruncated('随便什么', 'length'), true);
+  // 收尾标点齐全 → 完整
+  assert.strictEqual(ai.looksTruncated('这是一句完整的话。', ''), false);
+  assert.strictEqual(ai.looksTruncated('真的吗？', ''), false);
+  assert.strictEqual(ai.looksTruncated('好！', ''), false);
+  assert.strictEqual(ai.looksTruncated('结尾是代码块\n```', ''), false);
+  // 停在半句 → 截断
+  assert.strictEqual(ai.looksTruncated('第一行：角色：你是插件维护工程师，任务：', ''), true);
+  assert.strictEqual(ai.looksTruncated('不要用 Markdown 标题符', ''), true);
+  // 空文本不算截断
+  assert.strictEqual(ai.looksTruncated('', ''), false);
+});
+
+test('1.3.1 buildSystemWrite 三档措辞不同且都要求骨架四行', () => {
+  const short = ai.buildSystemWrite('short');
+  const normal = ai.buildSystemWrite('normal');
+  const detail = ai.buildSystemWrite('detail');
+  assert.notStrictEqual(short, normal);
+  assert.notStrictEqual(normal, detail);
+  // 都要包含骨架四段
+  for (const text of [short, normal, detail]) {
+    assert.ok(text.indexOf('角色：') >= 0, '缺角色段');
+    assert.ok(text.indexOf('任务：') >= 0, '缺任务段');
+    assert.ok(text.indexOf('约束：') >= 0, '缺约束段');
+    assert.ok(text.indexOf('输出：') >= 0, '缺输出段');
+    assert.ok(text.indexOf('标题：') >= 0, '缺标题行');
+  }
+  assert.ok(short.indexOf('120') >= 0);
+  assert.ok(normal.indexOf('300') >= 0);
+  assert.ok(detail.indexOf('600') >= 0);
+  // 未知档位回落 normal
+  assert.strictEqual(ai.buildSystemWrite('bogus'), normal);
+});
+
+test('1.3.1 旧存档缺 aiLength 时补 normal', () => {
+  const legacy = core.normalizeData({ snippets: [], config: { mode: 'page' } });
+  assert.strictEqual(legacy.config.aiLength, 'normal');
+});
+
+test('1.3.1 aiLength 非法值回落 normal，合法值保留', () => {
+  assert.strictEqual(core.normalizeData({ config: { aiLength: 'detail' } }).config.aiLength, 'detail');
+  assert.strictEqual(core.normalizeData({ config: { aiLength: 'short' } }).config.aiLength, 'short');
+  assert.strictEqual(core.normalizeData({ config: { aiLength: 'huge' } }).config.aiLength, 'normal');
+  assert.strictEqual(core.normalizeData({ config: { aiLength: 123 } }).config.aiLength, 'normal');
+});
+
+test('1.3.1 默认配置带 aiLength', () => {
+  assert.strictEqual(core.defaultConfig().aiLength, 'normal');
+});
+test('1.3.1 isNetworkFailure 识别连接类错误', () => {
+  assert.strictEqual(ai.isNetworkFailure('request failed: connection failed: error sending request'), true);
+  assert.strictEqual(ai.isNetworkFailure('tcp connect error: Connection refused (os error 111)'), true);
+  assert.strictEqual(ai.isNetworkFailure('模型响应超时（20 秒）'), true);
+  assert.strictEqual(ai.isNetworkFailure('ECONNREFUSED'), true);
+  // 内容层失败不算网络问题
+  assert.strictEqual(ai.isNetworkFailure('模型返回为空'), false);
+  assert.strictEqual(ai.isNetworkFailure('模型返回了工具调用，不是文本'), false);
+  assert.strictEqual(ai.isNetworkFailure(''), false);
+});
+test('1.3.1 splitTitle 清洗 Markdown 符号', () => {
+  const input = '## 扩写后的提示词\n\n**角色**\n你是一位资深软件工程师。\n\n**任务**\n请审查代码。';
+  const out = ai.splitTitle(input, '兜底');
+  assert.strictEqual(out.content.indexOf('##'), -1, '不应残留 ##');
+  assert.strictEqual(out.content.indexOf('**'), -1, '不应残留 **');
+  assert.ok(out.content.indexOf('资深软件工程师') >= 0, '正文内容应保留');
+  assert.ok(out.content.indexOf('请审查代码') >= 0, '正文内容应保留');
+  // 标题行带 ## 也要正确识别
+  const out2 = ai.splitTitle('## 标题：代码审查\n角色：你是工程师', '兜底');
+  assert.strictEqual(out2.title, '代码审查');
+  assert.ok(out2.content.indexOf('角色：') === 0);
 });
