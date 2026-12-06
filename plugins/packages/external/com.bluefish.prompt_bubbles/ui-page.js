@@ -11,10 +11,8 @@ const storage_1 = require("./storage");
 const actions_1 = require("./actions");
 const ai_1 = require("./ai");
 const ACTION_LABEL = { copy: '复制', insert: '插入', send: '发送' };
-const ICON_CHOICES = [
-    'ChatBubble', 'Description', 'Build', 'Person', 'Star', 'Send',
-    'Search', 'Settings', 'Lightbulb', 'Terminal', 'Bookmark', 'Code',
-];
+/** 触控目标最小边长（dp）。 */
+const TAP_MIN = 48;
 /**
  * 出错兜底界面。
  * @param ctx 渲染上下文
@@ -72,6 +70,8 @@ function build(ctx) {
     const cError = colors.error || '#C5392F';
     const cSurface = colors.surfaceVariant || '#EEF1F8';
     const cOnSurface = colors.onSurface || '#1B1B1B';
+    /** 按钮统一样式：保证 48dp 触控目标。 */
+    const tap = ctx.Modifier.defaultMinSize(TAP_MIN, TAP_MIN);
     const [data, setData] = ctx.useState('data', (0, core_1.defaultData)());
     const [, setLoaded] = ctx.useState('loaded', false);
     const [query, setQuery] = ctx.useState('query', '');
@@ -85,6 +85,14 @@ function build(ctx) {
     const [optQueue, setOptQueue] = ctx.useState('optQueue', []);
     const [optCurrent, setOptCurrent] = ctx.useState('optCurrent', null);
     const [optDone, setOptDone] = ctx.useState('optDone', 0);
+    // 批量优化：整批只读一次上下文并复用；停止标记供页面卸载时取消后续调用
+    const optStop = ctx.useRef('optStop', false);
+    const optCtx = ctx.useRef('optCtx', '');
+    // 组合插入：勾选的片段 id（最多 3 条）
+    const [picked, setPicked] = ctx.useState('picked', []);
+    // 占位符填写
+    const [holders, setHolders] = ctx.useState('holders', null);
+    const [holderValues, setHolderValues] = ctx.useState('holderValues', {});
     // ttl: notice / error auto clear after 5s
     ctx.useEffect('notice-ttl', () => {
         if (!notice && !error)
@@ -136,6 +144,13 @@ function build(ctx) {
             clearInterval(timer);
         };
     }, []);
+    // 页面卸载时取消批量优化的后续调用
+    ctx.useEffect('opt-unmount', () => {
+        optStop.current = true;
+        return () => {
+            optStop.current = true;
+        };
+    }, []);
     /**
      * 写存档并给一句提示。
      * @param next 新存档
@@ -152,27 +167,99 @@ function build(ctx) {
             setError('保存失败：' + (cause instanceof Error ? cause.message : String(cause)));
         });
     }
+    /** 记一次使用并落盘。 */
+    function touch(id) {
+        if (!data)
+            return;
+        const next = (0, core_1.markUsed)(data, id);
+        setData(next);
+        (0, storage_1.saveData)(next).catch(() => undefined);
+    }
     /**
-     * 执行一个片段。
+     * 真正执行一个动作。
      * @param item 片段
+     * @param text 实际正文
      */
-    function fire(item) {
+    function exec(item, text) {
         setNotice('');
         setError('');
         (0, actions_1.currentChatId)()
             .then(id => {
             setChatId(id);
-            return (0, actions_1.runAction)(item, id, { showToast: false });
+            return (0, actions_1.runAction)(item, id, text);
         })
+            .then(result => {
+            if (result.ok) {
+                setNotice(result.message);
+                touch(item.id);
+            }
+            else {
+                setError(result.message);
+            }
+        })
+            .catch((cause) => {
+            setError(cause instanceof Error ? cause.message : String(cause));
+        });
+    }
+    /**
+     * 执行一个片段：先看有没有需要用户填的占位符。
+     * @param item 片段
+     */
+    function fire(item) {
+        const names = (0, core_1.extractPlaceholders)(item.content).filter(name => name !== '日期' && name !== '时间');
+        if (!names.length) {
+            exec(item, (0, core_1.applyPlaceholders)(item.content, {}));
+            return;
+        }
+        setHolderValues({});
+        setHolders({ item, names });
+    }
+    /** 把填好占位符的文本送去执行。 */
+    function confirmHolders() {
+        if (!holders)
+            return;
+        const text = (0, core_1.applyPlaceholders)(holders.item.content, holderValues);
+        const target = holders.item;
+        setHolders(null);
+        setHolderValues({});
+        exec(target, text);
+    }
+    /** 勾选 / 取消勾选（组合插入用，最多 3 条）。 */
+    function togglePick(id) {
+        if (picked.indexOf(id) >= 0) {
+            setPicked(picked.filter(item => item !== id));
+            return;
+        }
+        if (picked.length >= 3) {
+            setError('组合插入最多 3 条');
+            return;
+        }
+        setPicked(picked.concat([id]));
+    }
+    /** 组合插入：把勾选的 2–3 条按顺序拼成一次插入。 */
+    function insertPicked() {
+        if (!data)
+            return;
+        const list = picked
+            .map(id => data.snippets.filter(item => item.id === id)[0])
+            .filter((item) => !!item);
+        if (!list.length) {
+            setError('先勾选 2–3 条再组合插入');
+            return;
+        }
+        const text = (0, core_1.joinSnippets)(list.map(item => ({ ...item, content: (0, core_1.applyPlaceholders)(item.content, {}) })));
+        setPicked([]);
+        setNotice('');
+        setError('');
+        (0, actions_1.currentChatId)()
+            .then(id => (0, actions_1.runAction)({ ...list[0], action: 'insert' }, id, text))
             .then(result => {
             if (result.ok)
                 setNotice(result.message);
             else
                 setError(result.message);
         })
-            .catch((cause) => {
-            setError(cause instanceof Error ? cause.message : String(cause));
-        });
+            .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
     }
     /**
      * 开始批量优化：把全部片段加入队列，逐条处理。
@@ -191,29 +278,56 @@ function build(ctx) {
         setOptCurrent(null);
         setOptQueue(ids);
         setOptBusy(true);
-        void runNextOptimize(ids, 0);
+        optStop.current = false;
+        // 整批只读一次上下文，后面每条复用，省掉 N 次 readContext
+        optCtx.current = '';
+        (0, ai_1.readContext)(3)
+            .then(found => {
+            optCtx.current = found.transcript || '';
+            void runNextOptimize(ids, 0, 0);
+        })
+            .catch(() => {
+            optCtx.current = '';
+            void runNextOptimize(ids, 0, 0);
+        });
+    }
+    /** 停止批量优化：不再发起后续调用。 */
+    function stopOptimize() {
+        optStop.current = true;
+        setOptBusy(false);
+        setOptQueue([]);
+        setOptCurrent(null);
+        setNotice('已停止批量优化，已采用 ' + optDone + ' 条');
     }
     /**
      * 处理队列中的下一条。
      * @param ids 全部片段 id
      * @param index 当前下标
+     * @param accepted 已采用条数
      */
-    async function runNextOptimize(ids, index) {
+    async function runNextOptimize(ids, index, accepted) {
+        if (optStop.current)
+            return;
         if (index >= ids.length) {
             setOptBusy(false);
             setOptQueue([]);
             setOptCurrent(null);
-            setNotice('批量优化已走完，已采用 ' + index + ' 条中的确认项');
+            // 1.2.1 之前这里写的是 index（队列总数），不是实际采用数
+            setNotice('批量优化已走完，已采用 ' + accepted + ' 条中的确认项');
             return;
         }
         const target = data ? data.snippets.find(item => item.id === ids[index]) : undefined;
         if (!target) {
-            await runNextOptimize(ids, index + 1);
+            await runNextOptimize(ids, index + 1, accepted);
             return;
         }
-        const ctxInfo = await (0, ai_1.readContext)(3);
-        const fnType = (0, ai_1.pickFunctionType)(ctxInfo.modelName);
-        const result = await (0, ai_1.callModel)(ai_1.SYSTEM_OPTIMIZE, target.content, fnType);
+        const transcript = optCtx.current;
+        const user = transcript
+            ? '当前对话上下文（仅供参考）：\n' + transcript + '\n\n待优化的提示词：\n' + target.content
+            : target.content;
+        const result = await (0, ai_1.callModelAuto)(ai_1.SYSTEM_OPTIMIZE, user, ai_1.AI_FUNCTION_TYPES[0]);
+        if (optStop.current)
+            return;
         if (!result.ok) {
             setError('第 ' + (index + 1) + ' 条失败：' + (result.reason || '未知'));
             setOptBusy(false);
@@ -234,28 +348,31 @@ function build(ctx) {
             persist(next, '已采用：' + target.title);
             setOptDone(optDone + 1);
         }
-        nextOptimize();
+        nextOptimize(optDone + 1);
     }
     /**
      * 跳过当前一条。
      */
     function skipOptimize() {
-        nextOptimize();
+        nextOptimize(optDone);
     }
-    /** 前进一步。 */
-    function nextOptimize() {
+    /**
+     * 前进一步。
+     * @param accepted 已采用条数
+     */
+    function nextOptimize(accepted) {
         const rest = optQueue.slice(1);
         setOptCurrent(null);
         setOptQueue(rest);
         if (!rest.length) {
             setOptBusy(false);
-            setNotice('批量优化已结束');
+            setNotice('批量优化已结束，已采用 ' + accepted + ' 条');
             return;
         }
         const ids = data ? data.snippets.map(item => item.id) : [];
         const nextId = rest[0];
         const at = ids.indexOf(nextId);
-        void runNextOptimize(ids, at >= 0 ? at : 0);
+        void runNextOptimize(ids, at >= 0 ? at : 0, accepted);
     }
     /** 新建片段。 */
     function startCreate() {
@@ -297,6 +414,25 @@ function build(ctx) {
         persist((0, core_1.removeSnippet)(data, item.id), '已删除：' + item.title);
         if (editing === item.id)
             cancelEdit();
+    }
+    /**
+     * 上移 / 下移。
+     *
+     * 置顶优先开启时只能同组内移动（跨组移动视觉上不生效），
+     * 移到组边界时给出提示，而不是假装移动了。
+     * @param item 片段
+     * @param direction 方向
+     */
+    function moveItem(item, direction) {
+        const result = (0, core_1.moveSnippet)(data, item.id, direction, data.config.keepPinnedFirst);
+        if (!result.moved) {
+            const atEdge = direction === 'up' ? '已经是这一组的第一条' : '已经是这一组的最后一条';
+            setNotice(data.config.keepPinnedFirst
+                ? '置顶优先开着：' + (item.pinned ? '置顶' : '非置顶') + '组内' + atEdge + '。想跨组请先改置顶状态'
+                : atEdge);
+            return;
+        }
+        persist(result.data, direction === 'up' ? '上移了一位' : '下移了一位');
     }
     /**
      * 切换置顶。
@@ -375,7 +511,15 @@ function build(ctx) {
             return (0, storage_1.readText)(file.path).then(text => {
                 const result = (0, core_1.importPayload)(data, text, 'merge');
                 setData(result.data);
-                return (0, storage_1.saveData)(result.data).then(() => setNotice('已导入 ' + result.count + ' 条片段'));
+                const parts = [];
+                if (result.added)
+                    parts.push('新增 ' + result.added);
+                if (result.updated)
+                    parts.push('覆盖 ' + result.updated);
+                if (result.skipped)
+                    parts.push('跳过 ' + result.skipped + '（标题重复）');
+                const summary = parts.length ? parts.join(' / ') : '没有变化';
+                return (0, storage_1.saveData)(result.data).then(() => setNotice('已导入：' + summary));
             });
         })
             .catch((cause) => setError('导入失败：' + (cause instanceof Error ? cause.message : String(cause))));
@@ -529,9 +673,68 @@ function build(ctx) {
             ],
         }),
         UI.Text({
-            text: '开着：点气泡后在气泡条右侧显示一条状态提示，五秒后自动消失。关掉则不弹任何提示。',
+            text: '开着：点气泡后在气泡条上方显示一条状态提示，五秒后自动消失。关掉则不弹任何提示。',
             style: 'bodySmall',
             color: cDim,
+        }),
+        // 气泡条显示条数：1.2.1 之前 composerLimit 完全没有 UI 入口
+        UI.FlowRow({
+            spacing: 8,
+            runSpacing: 8,
+            fillMaxWidth: true,
+            content: [].concat([UI.Text({ text: '气泡条显示条数', style: 'bodyMedium' })], core_1.COMPOSER_LIMITS.map(value => value === (data.config.composerLimit || 8)
+                ? UI.Button({
+                    text: String(value),
+                    modifier: tap,
+                    onClick: () => persist((0, core_1.updateConfig)(data, { composerLimit: value }), '气泡条显示 ' + value + ' 条'),
+                })
+                : UI.OutlinedButton({
+                    content: UI.Text({ text: String(value) }),
+                    modifier: tap,
+                    onClick: () => persist((0, core_1.updateConfig)(data, { composerLimit: value }), '气泡条显示 ' + value + ' 条'),
+                })), [
+                UI.Text({
+                    text: '当前 ' + (data.config.composerLimit || 8) + '，超出部分在气泡条上横向滑动查看',
+                    style: 'bodySmall',
+                    color: cDim,
+                }),
+            ]),
+        }),
+        // 排序方式：可与置顶优先叠加
+        UI.FlowRow({
+            spacing: 8,
+            runSpacing: 8,
+            fillMaxWidth: true,
+            content: [
+                UI.Text({ text: '气泡条排序', style: 'bodyMedium' }),
+                data.config.sortMode === 'recent'
+                    ? UI.Button({
+                        text: '最近使用',
+                        modifier: tap,
+                        onClick: () => persist((0, core_1.updateConfig)(data, { sortMode: 'recent' }), '按最近使用排序'),
+                    })
+                    : UI.OutlinedButton({
+                        content: UI.Text({ text: '最近使用' }),
+                        modifier: tap,
+                        onClick: () => persist((0, core_1.updateConfig)(data, { sortMode: 'recent' }), '按最近使用排序'),
+                    }),
+                data.config.sortMode === 'manual'
+                    ? UI.Button({
+                        text: '手工顺序',
+                        modifier: tap,
+                        onClick: () => persist((0, core_1.updateConfig)(data, { sortMode: 'manual' }), '按手工顺序排序'),
+                    })
+                    : UI.OutlinedButton({
+                        content: UI.Text({ text: '手工顺序' }),
+                        modifier: tap,
+                        onClick: () => persist((0, core_1.updateConfig)(data, { sortMode: 'manual' }), '按手工顺序排序'),
+                    }),
+                UI.Text({
+                    text: '「最近使用」按点过的先后排，可与置顶优先叠加',
+                    style: 'bodySmall',
+                    color: cDim,
+                }),
+            ],
         }),
         UI.Row({
             spacing: 10,
@@ -563,8 +766,9 @@ function build(ctx) {
             ],
         }),
         UI.Text({
-            text: '关掉后，气泡条上的「帮我写」按钮和下方的批量优化一起隐藏。调用的是你本机已配置的功能模型，' +
-                '不新增网络请求、不上传任何内容。',
+            text: '关掉后，气泡条上的「帮我写」按钮和下方的批量优化一起隐藏。开启时会把你选定的当前对话最近 N 条消息' +
+                '连同你的需求，经 Operit 发送给你已配置的模型——这是联网请求，内容会离开本机。' +
+                '插件自身不收集、不上传任何其他数据；片段与设置只存在本机。',
             style: 'bodySmall',
             color: cDim,
         }),
@@ -573,13 +777,25 @@ function build(ctx) {
             verticalAlignment: 'center',
             content: [
                 UI.Text({ text: '参考对话条数', style: 'bodyMedium' }),
-                UI.Button({ text: '5', onClick: () => persist((0, core_1.updateConfig)(data, { aiContextLimit: 5 }), '参考 5 条') }),
-                UI.Button({ text: '10', onClick: () => persist((0, core_1.updateConfig)(data, { aiContextLimit: 10 }), '参考 10 条') }),
-                UI.Button({ text: '20', onClick: () => persist((0, core_1.updateConfig)(data, { aiContextLimit: 20 }), '参考 20 条') }),
+                UI.Button({ text: '5', modifier: tap, onClick: () => persist((0, core_1.updateConfig)(data, { aiContextLimit: 5 }), '参考 5 条') }),
+                UI.Button({ text: '10', modifier: tap, onClick: () => persist((0, core_1.updateConfig)(data, { aiContextLimit: 10 }), '参考 10 条') }),
+                UI.Button({ text: '20', modifier: tap, onClick: () => persist((0, core_1.updateConfig)(data, { aiContextLimit: 20 }), '参考 20 条') }),
                 UI.Text({ text: '当前 ' + (data.config.aiContextLimit || 10), style: 'bodySmall', color: cPrimary }),
             ],
         }),
-        UI.Button({ text: optBusy ? '优化中…' : '批量优化全部片段', onClick: optBusy ? () => undefined : startOptimize }),
+        UI.FlowRow({
+            spacing: 8,
+            runSpacing: 8,
+            fillMaxWidth: true,
+            content: [
+                UI.Button({
+                    text: optBusy ? '优化中…' : '批量优化全部片段',
+                    modifier: tap,
+                    onClick: optBusy ? () => undefined : startOptimize,
+                }),
+                optBusy ? UI.Button({ text: '停止', modifier: tap, onClick: stopOptimize }) : null,
+            ],
+        }),
         optCurrent
             ? UI.Column({
                 spacing: 6,
@@ -604,6 +820,60 @@ function build(ctx) {
             color: cDim,
         }),
     ]));
+    // 组合插入条：勾选 2–3 条拼成一次插入
+    if (picked.length) {
+        blocks.push(section('组合插入', [
+            UI.Text({
+                text: '已选 ' + picked.length + ' 条（最多 3 条）。按勾选顺序用空行拼成一段，一次插入。',
+                style: 'bodySmall',
+                color: cDim,
+            }),
+            UI.FlowRow({
+                spacing: 8,
+                runSpacing: 8,
+                fillMaxWidth: true,
+                content: [
+                    UI.Button({ text: '组合插入', modifier: tap, onClick: insertPicked }),
+                    UI.OutlinedButton({
+                        content: UI.Text({ text: '清空选择' }),
+                        modifier: tap,
+                        onClick: () => setPicked([]),
+                    }),
+                ],
+            }),
+        ]));
+    }
+    // 占位符填写面板
+    if (holders) {
+        blocks.push(section('「' + holders.item.title + '」里有变量要填', []
+            .concat(holders.names.map(name => UI.TextField({
+            key: 'holder-' + name,
+            label: name,
+            value: holderValues[name] || '',
+            onValueChange: (value) => setHolderValues({ ...holderValues, [name]: value }),
+            singleLine: true,
+            fillMaxWidth: true,
+        })), [
+            UI.Text({
+                text: '{{日期}} {{时间}} 这类内置变量会自动填，不用管。留空则保留原样。',
+                style: 'bodySmall',
+                color: cDim,
+            }),
+            UI.FlowRow({
+                spacing: 8,
+                runSpacing: 8,
+                fillMaxWidth: true,
+                content: [
+                    UI.Button({ text: '填好了', modifier: tap, onClick: confirmHolders }),
+                    UI.OutlinedButton({
+                        content: UI.Text({ text: '取消' }),
+                        modifier: tap,
+                        onClick: () => setHolders(null),
+                    }),
+                ],
+            }),
+        ])));
+    }
     // 搜索
     const catList = ['全部'].concat((0, core_1.categoriesOf)(data));
     const catChips = catList.map(name => name === category
@@ -628,12 +898,24 @@ function build(ctx) {
                 content: UI.Text({ text: act.label }),
                 onClick: () => setForm({ ...form, action: act.id }),
             }));
-        const iconChips = ICON_CHOICES.map(name => name === (form.icon || 'ChatBubble')
-            ? UI.Button({ text: name, onClick: () => setForm({ ...form, icon: name }) })
-            : UI.OutlinedButton({
-                content: UI.Text({ text: name }),
-                onClick: () => setForm({ ...form, icon: name }),
-            }));
+        const iconChips = core_1.ICON_CHOICES.map(choice => {
+            const active = choice.icon === (form.icon || 'ChatBubble');
+            const onPick = () => setForm({ ...form, icon: choice.icon });
+            // 按钮上只显示中文名，图标靠 Icon 组件画；不再把 ChatBubble 这类技术名露给用户
+            const inner = UI.Row({
+                spacing: 4,
+                verticalAlignment: 'center',
+                content: [
+                    UI.Icon({ name: choice.icon, size: 16, tint: active ? '#FFFFFF' : cOnSurface }),
+                    active
+                        ? UI.Text({ text: choice.label, style: 'labelMedium', color: '#FFFFFF' })
+                        : UI.Text({ text: choice.label, style: 'labelMedium' }),
+                ],
+            });
+            return active
+                ? UI.Button({ content: inner, modifier: tap, onClick: onPick })
+                : UI.OutlinedButton({ content: inner, modifier: tap, onClick: onPick });
+        });
         blocks.push(section(editing === 'new' ? '新增片段' : '编辑片段', [
             UI.TextField({
                 label: '标题（气泡上显示这个）',
@@ -709,32 +991,49 @@ function build(ctx) {
                                 UI.IconButton({
                                     icon: item.pinned ? 'Star' : 'StarOutline',
                                     tooltip: item.pinned ? '取消置顶' : '置顶',
+                                    modifier: tap,
                                     onClick: () => togglePin(item),
                                 }),
                                 UI.IconButton({
                                     icon: 'KeyboardArrowUp',
                                     tooltip: '上移',
-                                    onClick: () => persist((0, core_1.moveSnippet)(data, item.id, 'up'), '上移了一位'),
+                                    modifier: tap,
+                                    onClick: () => moveItem(item, 'up'),
                                 }),
                                 UI.IconButton({
                                     icon: 'KeyboardArrowDown',
                                     tooltip: '下移',
-                                    onClick: () => persist((0, core_1.moveSnippet)(data, item.id, 'down'), '下移了一位'),
+                                    modifier: tap,
+                                    onClick: () => moveItem(item, 'down'),
                                 }),
                             ],
                         }),
                         UI.Text({
                             text: ACTION_LABEL[item.action] + (item.category ? ' · ' + item.category : '') +
+                                '｜用过 ' + item.usedCount + ' 次' +
                                 '｜' + String(item.content || '').slice(0, 60).replace(/\n/g, ' '),
                             style: 'bodySmall',
                             color: cDim,
                         }),
                         UI.Row({
                             spacing: 8,
+                            verticalAlignment: 'center',
                             content: [
-                                UI.TextButton({ text: '用一下', onClick: () => fire(item) }),
-                                UI.TextButton({ text: '编辑', onClick: () => startEdit(item) }),
-                                UI.TextButton({ text: '删除', onClick: () => deleteItem(item) }),
+                                UI.Checkbox({
+                                    checked: picked.indexOf(item.id) >= 0,
+                                    onCheckedChange: () => togglePick(item.id),
+                                }),
+                                UI.Text({ text: '加入组合', style: 'bodySmall', color: cDim }),
+                            ],
+                        }),
+                        UI.FlowRow({
+                            spacing: 8,
+                            runSpacing: 8,
+                            fillMaxWidth: true,
+                            content: [
+                                UI.TextButton({ text: '用一下', modifier: tap, onClick: () => fire(item) }),
+                                UI.TextButton({ text: '编辑', modifier: tap, onClick: () => startEdit(item) }),
+                                UI.TextButton({ text: '删除', modifier: tap, onClick: () => deleteItem(item) }),
                             ],
                         }),
                     ],
