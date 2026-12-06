@@ -16,10 +16,17 @@ export interface Snippet {
   icon: string;
   action: SnippetAction;
   pinned: boolean;
+  /** 被点过多少次（v1.3.0 新增，旧存档补 0）。 */
+  usedCount: number;
+  /** 最近一次使用的时间戳（毫秒），没用过为 0。 */
+  lastUsedAt: number;
 }
 
 /** 呈现方式：仅页面 / 仅聊天内嵌 / 两者同时。 */
 export type PresentMode = 'page' | 'composer' | 'both';
+
+/** 气泡条排序方式。 */
+export type SortMode = 'manual' | 'recent';
 
 /** 插件配置。 */
 export interface BubblesConfig {
@@ -32,6 +39,10 @@ export interface BubblesConfig {
   aiEnabled: boolean;
   /** AI 参考对话时取最近多少条消息。 */
   aiContextLimit: number;
+  /** 气泡条排序：manual 手工顺序 / recent 最近使用。 */
+  sortMode: SortMode;
+  /** AI 生成长度档位：short 短 / normal 标准 / detail 详细。只改提示词措辞。 */
+  aiLength: 'short' | 'normal' | 'detail';
 }
 
 /** 存档根对象。 */
@@ -39,6 +50,11 @@ export interface BubblesData {
   version: number;
   snippets: Snippet[];
   config: BubblesConfig;
+  /**
+   * 存档修订号：每次落盘自增。
+   * 气泡条靠轮询它判断管理页有没有改过数据，从而不用重启就刷新。
+   */
+  rev: number;
 }
 
 /** 动作元数据。 */
@@ -69,6 +85,25 @@ export const MODES: readonly ModeMeta[] = [
   { id: 'both', label: '页面 + 内嵌', icon: 'ViewModule' },
 ] as const;
 
+/** 气泡条可选的显示条数档位。 */
+export const COMPOSER_LIMITS: readonly number[] = [5, 8, 12] as const;
+
+/** 图标选项：Material PascalCase 名 + 界面显示的中文名。 */
+export const ICON_CHOICES: readonly { icon: string; label: string }[] = [
+  { icon: 'ChatBubble', label: '聊天' },
+  { icon: 'Description', label: '文档' },
+  { icon: 'Build', label: '工具' },
+  { icon: 'Person', label: '人物' },
+  { icon: 'Star', label: '星标' },
+  { icon: 'Send', label: '发送' },
+  { icon: 'Search', label: '搜索' },
+  { icon: 'Settings', label: '设置' },
+  { icon: 'Lightbulb', label: '灵感' },
+  { icon: 'Terminal', label: '终端' },
+  { icon: 'Bookmark', label: '书签' },
+  { icon: 'Code', label: '代码' },
+] as const;
+
 /** v1.0.x 的悬浮窗模式到新呈现方式的迁移表。 */
 export const LEGACY_MODE_MAP: Record<string, PresentMode> = {
   floating: 'composer',
@@ -78,7 +113,16 @@ export const LEGACY_MODE_MAP: Record<string, PresentMode> = {
 
 /** 默认配置。 */
 export function defaultConfig(): BubblesConfig {
-  return { mode: 'page', keepPinnedFirst: true, composerLimit: 8, showToast: true, aiEnabled: true, aiContextLimit: 10 };
+  return {
+    mode: 'page',
+    keepPinnedFirst: true,
+    composerLimit: 8,
+    showToast: true,
+    aiEnabled: true,
+    aiContextLimit: 10,
+    sortMode: 'manual',
+    aiLength: 'normal',
+  };
 }
 
 /** 内置片段：可编辑、可删除。 */
@@ -93,6 +137,8 @@ export function builtinSnippets(): Snippet[] {
       icon: 'Description',
       action: 'copy',
       pinned: true,
+      usedCount: 0,
+      lastUsedAt: 0,
     },
     {
       id: 'builtin-debug',
@@ -108,6 +154,8 @@ export function builtinSnippets(): Snippet[] {
       icon: 'Build',
       action: 'copy',
       pinned: true,
+      usedCount: 0,
+      lastUsedAt: 0,
     },
     {
       id: 'builtin-persona',
@@ -118,6 +166,8 @@ export function builtinSnippets(): Snippet[] {
       icon: 'Person',
       action: 'send',
       pinned: true,
+      usedCount: 0,
+      lastUsedAt: 0,
     },
     {
       id: 'builtin-continue',
@@ -127,6 +177,8 @@ export function builtinSnippets(): Snippet[] {
       icon: 'PlayArrow',
       action: 'insert',
       pinned: false,
+      usedCount: 0,
+      lastUsedAt: 0,
     },
     {
       id: 'builtin-summary',
@@ -136,6 +188,8 @@ export function builtinSnippets(): Snippet[] {
       icon: 'Summarize',
       action: 'copy',
       pinned: false,
+      usedCount: 0,
+      lastUsedAt: 0,
     },
   ];
 }
@@ -143,6 +197,13 @@ export function builtinSnippets(): Snippet[] {
 /** 安全转字符串。 */
 function str(value: unknown): string {
   return value === null || value === undefined ? '' : String(value);
+}
+
+/** 安全转非负整数（用于 usedCount / lastUsedAt）。 */
+function num(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return Math.floor(parsed);
 }
 
 /** 生成片段 id。 */
@@ -181,6 +242,9 @@ export function normalizeSnippet(raw: unknown): Snippet {
     icon: str(item.icon).trim() || 'ChatBubble',
     action,
     pinned: item.pinned === true,
+    // 旧存档没有这两个字段，补默认值即可，不改动既有数据
+    usedCount: num(item.usedCount, 0),
+    lastUsedAt: num(item.lastUsedAt, 0),
   };
 }
 
@@ -198,9 +262,17 @@ export function normalizeData(raw: unknown): BubblesData {
   const known = MODES.some(m => m.id === rawMode);
   const migrated: PresentMode = known ? (rawMode as PresentMode) : LEGACY_MODE_MAP[rawMode] ?? 'page';
 
+  const rawSort = str(rawConfig.sortMode);
+  const sortMode: SortMode = rawSort === 'recent' ? 'recent' : 'manual';
+  const rawLen = str(rawConfig.aiLength);
+  const aiLength: 'short' | 'normal' | 'detail' =
+    rawLen === 'short' || rawLen === 'detail' ? rawLen : 'normal';
+
   return {
     version: 1,
     snippets,
+    // 旧存档没有 rev，补 0
+    rev: num(src.rev, 0),
     config: {
       mode: migrated,
       keepPinnedFirst: rawConfig.keepPinnedFirst !== false,
@@ -210,29 +282,59 @@ export function normalizeData(raw: unknown): BubblesData {
       aiContextLimit: Number.isFinite(Number(rawConfig.aiContextLimit))
         ? Math.min(30, Math.max(3, Number(rawConfig.aiContextLimit)))
         : 10,
+      sortMode,
+      aiLength,
     },
   };
 }
 
 /** 创建空存档。 */
 export function defaultData(): BubblesData {
-  return { version: 1, snippets: builtinSnippets(), config: defaultConfig() };
+  return { version: 1, snippets: builtinSnippets(), config: defaultConfig(), rev: 0 };
 }
 
 /** 创建空片段。 */
 export function emptySnippet(): Snippet {
-  return { id: makeId(), title: '', content: '', category: '', icon: 'ChatBubble', action: 'copy', pinned: false };
+  return {
+    id: makeId(),
+    title: '',
+    content: '',
+    category: '',
+    icon: 'ChatBubble',
+    action: 'copy',
+    pinned: false,
+    usedCount: 0,
+    lastUsedAt: 0,
+  };
 }
 
 /**
- * 排序：置顶优先（可选）。
+ * 排序：置顶优先（可选），可叠加「最近使用」。
+ *
+ * recent 排序只在同组内（置顶 / 非置顶）按 lastUsedAt 倒序，
+ * 不会把非置顶项顶到置顶项前面，与置顶优先保持一致。
  * @param list 片段列表
  * @param keepPinnedFirst 是否置顶优先
+ * @param sortMode 排序方式
  */
-export function sortSnippets(list: Snippet[], keepPinnedFirst = true): Snippet[] {
-  if (!keepPinnedFirst) return list.slice();
+export function sortSnippets(list: Snippet[], keepPinnedFirst = true, sortMode: SortMode = 'manual'): Snippet[] {
+  const recent = sortMode === 'recent';
+  const byRecent = (a: Snippet, b: Snippet): number => {
+    if (b.lastUsedAt !== a.lastUsedAt) return b.lastUsedAt - a.lastUsedAt;
+    if (b.usedCount !== a.usedCount) return b.usedCount - a.usedCount;
+    return 0;
+  };
+
+  if (!keepPinnedFirst) {
+    const all = list.slice();
+    return recent ? all.sort(byRecent) : all;
+  }
   const pinned = list.filter(item => item.pinned);
   const rest = list.filter(item => !item.pinned);
+  if (recent) {
+    pinned.sort(byRecent);
+    rest.sort(byRecent);
+  }
   return pinned.concat(rest);
 }
 
@@ -264,7 +366,7 @@ export function filterSnippets(
     if (category && category !== '全部' && item.category !== category) return false;
     return matchSnippet(item, query);
   });
-  return sortSnippets(filtered, config.keepPinnedFirst);
+  return sortSnippets(filtered, config.keepPinnedFirst, config.sortMode);
 }
 
 /**
@@ -306,21 +408,43 @@ export function removeSnippet(data: BubblesData, id: string): BubblesData {
 
 /**
  * 上移 / 下移一个片段。
+ *
+ * 开启「置顶优先」时，渲染顺序是「置顶组 + 非置顶组」。如果直接交换底层数组，
+ * 把非置顶项移到置顶项之前，视觉位置不会变，看起来就像按钮没反应。
+ * 所以这里在同组内移动；已在组边界时返回 moved=false，由界面给出提示。
  * @param data 存档
  * @param id 片段 id
  * @param direction 方向
+ * @param keepPinnedFirst 是否置顶优先（决定是否限制在同组内）
+ * @returns 新存档与是否真的移动了
  */
-export function moveSnippet(data: BubblesData, id: string, direction: 'up' | 'down'): BubblesData {
+export function moveSnippet(
+  data: BubblesData,
+  id: string,
+  direction: 'up' | 'down',
+  keepPinnedFirst = true
+): { data: BubblesData; moved: boolean } {
   const next = normalizeData(data);
   const index = next.snippets.findIndex(item => item.id === id);
-  if (index < 0) return next;
-  const target = index + (direction === 'up' ? -1 : 1);
-  if (target < 0 || target >= next.snippets.length) return next;
+  if (index < 0) return { data: next, moved: false };
+
+  const step = direction === 'up' ? -1 : 1;
+  let target = index + step;
+  if (target < 0 || target >= next.snippets.length) return { data: next, moved: false };
+
+  const current = next.snippets[index];
+  if (keepPinnedFirst) {
+    // 同组内才允许移动：跨组移动视觉上不生效，直接拒绝
+    if (next.snippets[target].pinned !== current.pinned) {
+      return { data: next, moved: false };
+    }
+  }
+
   const list = next.snippets.slice();
   const moved = list.splice(index, 1)[0];
   list.splice(target, 0, moved);
   next.snippets = list;
-  return next;
+  return { data: next, moved: true };
 }
 
 /**
@@ -336,7 +460,21 @@ export function setPinned(data: BubblesData, id: string, pinned: boolean): Bubbl
 }
 
 /**
- * 更新配置（自动处理 mode → composerBar 的联动）。
+ * 记一次使用：usedCount +1，lastUsedAt 落到当前时间。
+ * @param data 存档
+ * @param id 片段 id
+ * @param now 当前时间戳
+ */
+export function markUsed(data: BubblesData, id: string, now = Date.now()): BubblesData {
+  const next = normalizeData(data);
+  next.snippets = next.snippets.map(item =>
+    item.id === id ? { ...item, usedCount: item.usedCount + 1, lastUsedAt: now } : item
+  );
+  return next;
+}
+
+/**
+ * 更新配置。
  * @param data 存档
  * @param patch 配置补丁
  */
@@ -363,18 +501,22 @@ export function exportPayload(data: BubblesData): string {
   );
 }
 
+/** 导入结果：新增 / 覆盖 / 跳过三项分开报，不再只报一个总数。 */
+export interface ImportResult {
+  data: BubblesData;
+  added: number;
+  updated: number;
+  skipped: number;
+}
+
 /**
  * 导入片段。
  * @param data 当前存档
  * @param text JSON 文本
  * @param mode replace 覆盖 / merge 合并
- * @returns 新存档与导入条数
+ * @returns 新存档与新增 / 覆盖 / 跳过条数
  */
-export function importPayload(
-  data: BubblesData,
-  text: string,
-  mode: 'replace' | 'merge'
-): { data: BubblesData; count: number } {
+export function importPayload(data: BubblesData, text: string, mode: 'replace' | 'merge'): ImportResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(str(text));
@@ -392,21 +534,100 @@ export function importPayload(
   const next = normalizeData(data);
   if (mode === 'replace') {
     next.snippets = incoming.map(normalizeSnippet);
-    return { data: next, count: next.snippets.length };
+    return { data: next, added: next.snippets.length, updated: 0, skipped: 0 };
   }
 
   const existing = next.snippets.slice();
   let added = 0;
+  let updated = 0;
+  let skipped = 0;
   incoming.map(normalizeSnippet).forEach(item => {
     const byId = existing.findIndex(row => row.id === item.id);
     if (byId >= 0) {
       existing[byId] = item;
+      updated += 1;
       return;
     }
-    if (existing.some(row => row.title === item.title)) return;
+    if (existing.some(row => row.title === item.title)) {
+      skipped += 1;
+      return;
+    }
     existing.push(item);
     added += 1;
   });
   next.snippets = existing;
-  return { data: next, count: added };
+  return { data: next, added, updated, skipped };
+}
+
+/** 占位符：形如 {{日期}}。 */
+const PLACEHOLDER_RE = /\{\{\s*([^{}\n]{1,20}?)\s*\}\}/g;
+
+/**
+ * 找出内容里的占位符（去重、保持出现顺序）。
+ * @param content 片段内容
+ * @returns 占位符名列表
+ */
+export function extractPlaceholders(content: string): string[] {
+  const found: string[] = [];
+  const text = str(content);
+  PLACEHOLDER_RE.lastIndex = 0;
+  let matched = PLACEHOLDER_RE.exec(text);
+  while (matched) {
+    const name = matched[1].trim();
+    if (name && found.indexOf(name) < 0) found.push(name);
+    matched = PLACEHOLDER_RE.exec(text);
+  }
+  return found;
+}
+
+/**
+ * 内置占位符的取值（不需要用户填）。
+ * @param name 占位符名
+ * @param now 时间基准
+ * @returns 能自动算出来就返回值，否则返回 null
+ */
+export function builtinPlaceholder(name: string, now = new Date()): string | null {
+  const pad = (value: number): string => (value < 10 ? '0' + value : String(value));
+  const key = str(name).trim();
+  if (key === '日期') {
+    return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+  }
+  if (key === '时间') {
+    return pad(now.getHours()) + ':' + pad(now.getMinutes());
+  }
+  return null;
+}
+
+/**
+ * 把占位符替换成给定值；未给值的占位符原样保留。
+ * @param content 片段内容
+ * @param values 占位符名 → 值
+ * @param now 时间基准（用于内置占位符）
+ * @returns 替换后的文本
+ */
+export function applyPlaceholders(
+  content: string,
+  values: Record<string, string>,
+  now = new Date()
+): string {
+  const text = str(content);
+  const table = values || {};
+  return text.replace(PLACEHOLDER_RE, (whole: string, rawName: string) => {
+    const name = String(rawName || '').trim();
+    if (!name) return whole;
+    if (Object.prototype.hasOwnProperty.call(table, name)) {
+      const given = str(table[name]);
+      return given === '' ? whole : given;
+    }
+    const auto = builtinPlaceholder(name, now);
+    return auto === null ? whole : auto;
+  });
+}
+
+/** 把 2–3 条片段拼成一次插入的文本（按顺序用换行连接）。 */
+export function joinSnippets(list: Snippet[]): string {
+  return list
+    .map(item => str(item && item.content).trim())
+    .filter(Boolean)
+    .join('\n\n');
 }
