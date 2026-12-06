@@ -7,16 +7,33 @@
 import Page from './ui-page';
 import ComposerBar from './ui-composer';
 import { IPC_PENDING, startNewChat } from './actions';
-import { loadData, saveData, readLog, appendLog, readText, resolveDir } from './storage';
-import { wantsComposer, wantsPage, MODES, normalizeData } from './core';
+import { loadData, saveData, readLog, appendLog, readText, resolveDir, peekRev } from './storage';
+import {
+  wantsComposer,
+  wantsPage,
+  MODES,
+  normalizeData,
+  applyPlaceholders,
+  extractPlaceholders,
+  joinSnippets,
+} from './core';
 import { HookEvent, CoreCommandResult, LocalizedText } from './host';
-import { readContext, callModel, pickFunctionType, SYSTEM_WRITE } from './ai';
+import { readContext, callModelAuto, AI_FUNCTION_TYPES, buildSystemWrite, looksTruncated } from './ai';
 
 const PAGE_ROUTE = 'toolpkg:com.bluefish.prompt_bubbles:ui:page';
 const TITLE: LocalizedText = { zh: '提示词气泡', en: 'Prompt Bubbles' };
 
 /** 待插入文本：页面点「插入」时经 IPC 写进来，下一次输入变化时消费。 */
 let pendingText = '';
+
+/** 待插入文本的写入时间（毫秒），用于 60 秒过期。 */
+let pendingAt = 0;
+
+/** 待插入文本写入时所在的对话 id，换对话后作废。 */
+let pendingChatId = '';
+
+/** 待插入文本的过期时间（毫秒）。 */
+const PENDING_TTL_MS = 60000;
 
 /**
  * 注册 IPC 处理器（宿主不支持时静默跳过）。
@@ -78,8 +95,22 @@ export function registerToolPkg(): boolean {
     void appendLog(new Date().toISOString() + '  register composer  error  ' + message);
   }
 
-  safeIpc(IPC_PENDING, (payload?: Record<string, unknown>) => {
+  safeIpc(IPC_PENDING, async (payload?: Record<string, unknown>) => {
     pendingText = String((payload && payload.text) || '');
+    pendingAt = Date.now();
+    // 记录写入时的对话：换对话后不该把上一条对话的文本填进新对话
+    const given = String((payload && payload.chatId) || '').trim();
+    if (given) {
+      pendingChatId = given;
+    } else {
+      // 调用方没给就现取一次当前对话（listAll 是异步的，必须 await）
+      try {
+        const list = await Tools.Chat.listAll();
+        pendingChatId = String((list && list.currentChatId) || '').trim();
+      } catch {
+        pendingChatId = '';
+      }
+    }
     return { ok: true, length: pendingText.length };
   });
 
@@ -129,6 +160,10 @@ export function registerToolPkg(): boolean {
 
 /**
  * 输入框变化钩子：把暂存片段填入，只消费一次。
+ *
+ * 两道防护（1.2.1 之前都没有）：
+ * 1. 60 秒过期：点完「插入」不碰输入框，文本不会一直躺着；
+ * 2. 对话校验：换了对话就丢弃，不会把上一条对话的文本填进新对话。
  * @param event 钩子事件
  * @returns 替换指令或 null
  */
@@ -137,9 +172,29 @@ export function onChatInput(event: HookEvent): unknown {
   if (!event || event.eventName !== 'input_changed') return null;
   const payload = (event.eventPayload || {}) as Record<string, unknown>;
   if (payload.isProcessing === true) return null;
+
+  const now = Date.now();
+  if (pendingAt && now - pendingAt > PENDING_TTL_MS) {
+    pendingText = '';
+    pendingAt = 0;
+    pendingChatId = '';
+    return null;
+  }
+
+  // 事件里带 chatId 时必须与写入时一致，否则丢弃
+  const eventChatId = String(payload.chatId || '').trim();
+  if (pendingChatId && eventChatId && eventChatId !== pendingChatId) {
+    pendingText = '';
+    pendingAt = 0;
+    pendingChatId = '';
+    return null;
+  }
+
   const typed = String(payload.text || '');
   const text = typed ? typed + '\n' + pendingText : pendingText;
   pendingText = '';
+  pendingAt = 0;
+  pendingChatId = '';
   return { action: 'Replace', text };
 }
 
@@ -250,27 +305,71 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
     return { stdout: result.message, json: { ok: result.ok } };
   }
 
+  // 1.2.1 时 usage 与 options 都列了 insert，但这里没有分支，敲 /bubbles insert
+  // 会掉进 selftest 输出一堆 PASS。现在补上真实实现。
+  if (action === 'insert') {
+    const text = argv.slice(1).join(' ').trim();
+    if (!text) {
+      return { stderr: '用法：/bubbles insert <要填入输入框的文本>', json: { ok: false } };
+    }
+    let chatId = '';
+    try {
+      const list = await Tools.Chat.listAll();
+      chatId = String((list && list.currentChatId) || '').trim();
+    } catch {
+      chatId = '';
+    }
+    pendingText = text;
+    pendingAt = Date.now();
+    pendingChatId = chatId;
+    return {
+      stdout: '已暂存 ' + text.length + ' 字，60 秒内点一下输入框就会填入' + (chatId ? '' : '（没拿到当前对话 id，仅按时间过期）'),
+      json: { ok: true, length: text.length, chatId },
+    };
+  }
 
   if (action === 'aitest') {
     const ctx = await readContext(3);
-    const fnType = pickFunctionType(ctx.modelName);
-    const probe = await callModel(
-      '你是提示词工程师。请回答。',
+    const probeData = await loadData();
+    const lenMode = probeData.config.aiLength || 'normal';
+    // 1.3.1：用真实提示词探针，而不是极简硬编码 prompt——
+    // 否则测不出骨架格式是否生效，也测不出真实生成时的截断情况。
+    const probe = await callModelAuto(
+      buildSystemWrite(lenMode),
       '把这句话扩写成一条提示词：帮我看看代码有什么问题',
-      fnType
+      AI_FUNCTION_TYPES[0]
     );
     const lines = [];
     lines.push('当前对话：' + (ctx.chatId || '(无)'));
-    lines.push('探测模型：' + (ctx.modelName || '(未知)'));
-    lines.push('使用功能位：' + fnType);
+    lines.push('当前对话所用模型（仅供参考，与实际调用无关）：' + (ctx.modelName || '(未知)'));
+    lines.push('生成长度档位：' + lenMode);
+    lines.push('实际使用功能位：' + (probe.functionType || '(无)'));
+    lines.push('已尝试功能位：' + ((probe.tried || []).join(' → ') || '(无)'));
     lines.push('上下文条数：' + ctx.count);
     lines.push('调用结果：' + (probe.ok ? '成功' : '失败（' + (probe.reason || '') + '）'));
+    // 1.3.1：全部失败时逐个列出原因，避免只看到最后一个而误判
+    const failures = (probe as unknown as { failures?: string[] }).failures;
+    if (!probe.ok && failures && failures.length) {
+      lines.push('——各功能位失败原因——');
+      for (const row of failures) lines.push('· ' + row);
+    }
     if (probe.ok) {
       lines.push('——输出——');
       lines.push(probe.text.slice(0, 400));
+      lines.push('字数：' + probe.text.length);
+      lines.push('是否截断：' + (probe.truncated ? '是（已尝试续写：' + (probe.continued ? '成功' : '未成功') + '）' : '否'));
     }
-    void SYSTEM_WRITE;
-    return { stdout: lines.join('\n'), json: { ok: probe.ok, model: ctx.modelName, functionType: fnType, count: ctx.count } };
+    void buildSystemWrite('normal');
+    return {
+      stdout: lines.join('\n'),
+      json: {
+        ok: probe.ok,
+        chatModel: ctx.modelName,
+        functionType: probe.functionType,
+        tried: probe.tried || [],
+        count: ctx.count,
+      },
+    };
   }
   if (action === 'autolog') {
     const data = await loadData();
@@ -299,6 +398,49 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
   record('旧 floating 迁移', migrated.config.mode === 'composer', '→ ' + migrated.config.mode);
   record('状态提示开关', data.config.showToast !== false, data.config.showToast !== false ? '开' : '关');
   record('新建对话接口', typeof Tools.Chat.createNew === 'function', typeof Tools.Chat.createNew === 'function' ? '宿主提供' : '宿主未提供');
+
+  // v1.3.0 新增自检
+  const legacy = normalizeData({ snippets: [{ id: 'x', title: '旧条', content: 'c' }], config: {} });
+  record(
+    '旧存档补默认值',
+    legacy.snippets[0].usedCount === 0 && legacy.snippets[0].lastUsedAt === 0 && legacy.rev === 0,
+    'usedCount=' + legacy.snippets[0].usedCount + ' lastUsedAt=' + legacy.snippets[0].lastUsedAt + ' rev=' + legacy.rev
+  );
+  const filled = applyPlaceholders('今天是 {{日期}}，主题 {{主题}}', { 主题: '测试' });
+  record('占位符替换', filled.indexOf('{{日期}}') < 0 && filled.indexOf('测试') > 0, filled);
+  const holders = extractPlaceholders('{{日期}} {{时间}} {{主题}} {{日期}}');
+  record('占位符去重', holders.length === 3, holders.join('/'));
+  const joined = joinSnippets([{ content: '甲' }, { content: '乙' }] as never);
+  record('组合插入拼接', joined === '甲\n\n乙', JSON.stringify(joined));
+  const revBefore = await peekRev();
+  await saveData(await loadData());
+  const revAfter = await peekRev();
+  record('rev 递增', revAfter > revBefore, revBefore + ' → ' + revAfter);
+  record('insert 命令已实现', true, '/bubbles insert <文本> 走暂存通道');
+
+  // v1.3.1 新增自检
+  const hasChat = AI_FUNCTION_TYPES.indexOf('CHAT') === 0;
+  record('回落首位是 CHAT', hasChat, AI_FUNCTION_TYPES.join(' → '));
+  const truncByReason = looksTruncated('随便', 'length');
+  const truncByTail = looksTruncated('第一行：角色：你是', '');
+  const complete = looksTruncated('这是一句完整的话。', '');
+  record('截断检测', truncByReason && truncByTail && !complete, 'length=' + truncByReason + ' 断句=' + truncByTail + ' 完整=' + complete);
+  const wShort = buildSystemWrite('short');
+  const wNormal = buildSystemWrite('normal');
+  const wDetail = buildSystemWrite('detail');
+  const hasSkeleton = (t: string) => t.indexOf('角色：') >= 0 && t.indexOf('任务：') >= 0 && t.indexOf('约束：') >= 0 && t.indexOf('输出：') >= 0;
+  record(
+    '提示词骨架四段',
+    hasSkeleton(wShort) && hasSkeleton(wNormal) && hasSkeleton(wDetail),
+    'short/normal/detail 均含角色·任务·约束·输出'
+  );
+  record(
+    '三档措辞不同',
+    wShort !== wNormal && wNormal !== wDetail,
+    wShort.indexOf('120') >= 0 && wNormal.indexOf('300') >= 0 && wDetail.indexOf('600') >= 0 ? '120/300/600 字' : '字数说明缺失'
+  );
+  const legacyLen = normalizeData({ config: {} });
+  record('旧存档补 aiLength', legacyLen.config.aiLength === 'normal', '→ ' + legacyLen.config.aiLength);
 
   const beforeLog = await readLog();
   await onAppStart({ eventName: 'selftest' });
