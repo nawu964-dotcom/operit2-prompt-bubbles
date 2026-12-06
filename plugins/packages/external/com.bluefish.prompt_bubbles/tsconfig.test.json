@@ -6,5 +6,5 @@
     "declaration": false,
     "sourceMap": false
   },
-  "include": ["src/core.ts", "src/host.d.ts"]
+  "include": ["src/core.ts", "src/ai.ts", "src/host.d.ts"]
 }
