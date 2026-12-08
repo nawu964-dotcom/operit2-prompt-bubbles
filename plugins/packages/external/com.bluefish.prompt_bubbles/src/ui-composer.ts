@@ -14,6 +14,9 @@ import {
   markUsed,
   extractPlaceholders,
   applyPlaceholders,
+  holderPrefill,
+  rememberHolderValues,
+  categoryColor,
   joinSnippets,
 } from './core';
 import { loadData, saveData, writeDraft, peekRev } from './storage';
@@ -216,7 +219,8 @@ function build(ctx: ComposeContext): unknown {
       exec(item, act, applyPlaceholders(item.content, {}));
       return;
     }
-    setHolderValues({});
+    // v1.4.0：用上次填过的值预填，只需改动的部分
+    setHolderValues(holderPrefill(item));
     setHolders({ item, names, action: act });
   }
 
@@ -226,8 +230,15 @@ function build(ctx: ComposeContext): unknown {
     const text = applyPlaceholders(holders.item.content, holderValues);
     const target = holders.item;
     const act = holders.action;
+    const filled = { ...holderValues };
     setHolders(null);
     setHolderValues({});
+    // v1.4.0：记住这次填的值，下次自动预填
+    if (data) {
+      const next = rememberHolderValues(data, target.id, filled);
+      setData(next);
+      saveData(next).catch(() => undefined);
+    }
     exec(target, act, text);
   }
 
@@ -547,6 +558,8 @@ function build(ctx: ComposeContext): unknown {
 
   const pills = snippets.map(item => {
     const isPicked = picked.indexOf(item.id) >= 0;
+    // v1.4.0：分类色点开关
+    const showDot = data.config.showCategoryDot !== false;
     return UI.Surface({
       key: 'bar-pill-' + item.id,
       containerColor: isPicked ? cPrimary : cSurface,
@@ -563,6 +576,16 @@ function build(ctx: ComposeContext): unknown {
         verticalAlignment: 'center',
         padding: { start: 10, end: 6, top: 6, bottom: 6 },
         content: [
+          // v1.4.0 分类色点：固定 8dp，不改变胶囊高度
+          showDot && String(item.category || '').trim()
+            ? UI.Box({
+                modifier: ctx.Modifier
+                  .size(8, 8)
+                  .background(isPicked ? '#FFFFFF' : categoryColor(item.category), { type: 'circle' }),
+                content: [],
+              })
+            : null,
+          showDot && String(item.category || '').trim() ? UI.Spacer({ width: 5 }) : null,
           UI.Icon({
             name: isPicked ? 'Check' : item.icon || 'ChatBubble',
             size: 14,
