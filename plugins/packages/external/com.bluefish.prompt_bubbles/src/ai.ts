@@ -357,7 +357,24 @@ export function buildSystemWrite(mode: string = 'normal'): string {
 
 // 1.3.1 起不再导出固定常量：不同档位要不同措辞，统一走 buildSystemWrite(mode)。
 
-/** 「批量优化」的系统提示词。 */
+/**
+ * 「帮我改」的系统提示词（v1.4.0）。
+ * 与「批量优化」的区别：这里接受用户的定向改写要求，不是无差别润色。
+ * @param request 用户写的改写要求
+ * @returns 系统提示词
+ */
+export function buildSystemRewrite(request: string): string {
+  const ask = String(request || '').trim() || '让表达更清晰、更可执行';
+  return [
+    '你是提示词编辑。请按用户的要求改写下面这条提示词。',
+    '用户的改写要求：' + ask,
+    '硬性要求：',
+    '1. 只输出改写后的正文，不要解释、不要加「改写后：」之类的前缀。',
+    '2. 不要用 ##、**、- 这类 Markdown 符号。',
+    '3. 不要添加原文没有的需求，除非用户的要求明确要加。',
+    '4. 正文不超过 600 字。',
+  ].join('\n');
+}
 export const SYSTEM_OPTIMIZE = [
   '你是提示词编辑。把用户给的一条提示词改得更清晰、更可执行。',
   '要求：',
