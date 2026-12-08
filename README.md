@@ -11,13 +11,13 @@
 
 ## 下载
 
-- **最新版 [v1.3.1](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.3.1/com.bluefish.prompt_bubbles-1.3.1.toolpkg)** — `com.bluefish.prompt_bubbles-1.3.1.toolpkg`（111727 字节）
+- **最新版 [v1.4.0](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.4.0/com.bluefish.prompt_bubbles-1.4.0.toolpkg)** — `com.bluefish.prompt_bubbles-1.4.0.toolpkg`（142964 字节）
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases)
 
 v1.3.0 包 SHA256：
 
 ```
-668d95dbb3b9a9140eec96443394387afb42ef45b43a7ef1f2fbf981ecc7dbb1
+77d1f02b500065c2218d8ef8f83765dc460c0c978964fc353d0ac095bfad1bb3
 ```
 
 也可以在 Operit 插件市场搜索「提示词气泡」安装。
@@ -42,6 +42,26 @@ v1.3.0 包 SHA256：
 - **管理页改完气泡条自动刷新**（v1.3.0）：存档带递增修订号，不用重启 Operit。
 - **AI 辅助**：「帮我写」可根据你的一句话、参考当前对话生成提示词；也能批量优化已有片段。
 - **分类、置顶、手动排序、实时搜索、JSON 导入导出**。
+
+## v1.4.0 更新内容
+
+### 新增
+
+1. **片段版本历史**：每条片段保留最近 5 个历史版本，编辑保存且内容真的变了才推入一条。管理页每条片段加「历史」按钮，点「恢复此版本」把内容填回编辑表单，**由你确认后保存，不自动覆盖**。
+2. **占位符记住上次填的值**：点带占位符的气泡时自动预填上次填过的值，只需改动的部分。同一个占位符名在不同片段里各自独立记忆。编辑表单加「清空占位符记忆」按钮。
+3. **单条「帮我改」（定向改写）**：管理页每条片段加「帮我改」按钮，可写改写要求（缩短到 100 字 / 换成更直接的语气 / 加上输出格式要求），可选带上当前对话最近 N 条作参考。生成结果先进预览，点「采用」才入库，**永不自动覆盖原内容**。
+4. **片段链（分步工作流）**：把几条片段串成链，点一下只执行第一步，界面显示「第 N/M 步」与「下一步」按钮。链里某条片段被删除时自动跳过并标红提示。
+5. **使用统计与清理建议**：纯本地计算，不发任何请求。分三组列出：从未用过（建议删）、超过 30 天没用（建议归档）、高频使用（建议置顶）。删除走二次确认。
+6. **快照备份轮转**：每次保存前额外留一份 `data.json.1` ~ `data.json.5`，满 5 份丢最旧。管理页可查看与恢复。**轮转失败不阻塞正常保存**。
+7. **搜索增强**：从只搜标题扩展为标题 + 正文 + 拼音首字母。正文命中时显示命中处前后各 20 字的上下文；输入 `jjd` 能匹配「交接文档」。
+8. **分类着色**：每个分类按名称哈希固定分配一个颜色。气泡左侧加一个 8dp 小色点，**不改气泡高度与尺寸**。设置页可关。
+9. **导出 Markdown 清单**：按分类分组，人能直接读的版本。导出前先弹预览，确认后才写文件。
+10. **`/bubbles send <标题>`**：按标题精确匹配片段并执行发送。找不到标题时明确报错并列出全部标题。
+
+### 说明
+
+- 旧 `data.json` 直接可用，新增字段全部有缺省值。
+- 自检扩充到 26 项，单元测试 45 项。
 
 ## v1.3.1 更新内容
 
@@ -175,9 +195,9 @@ python3 build_toolpkg.py   # 产物 → artifacts/，出包前会校验文档版
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.3.1` |
-| git tag | `v1.3.1` |
-| Release 附件名 | `com.bluefish.prompt_bubbles-1.3.1.toolpkg` |
+| `manifest.json` → `version` | `1.4.0` |
+| git tag | `v1.4.0` |
+| Release 附件名 | `com.bluefish.prompt_bubbles-1.4.0.toolpkg` |
 
 自查：
 
@@ -191,7 +211,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [提示词气泡](plugins/packages/external/com.bluefish.prompt_bubbles/README.md) | `com.bluefish.prompt_bubbles` | 1.3.1 | 常用提示词存成气泡，内嵌聊天输入框上方，点一下即用 |
+| [提示词气泡](plugins/packages/external/com.bluefish.prompt_bubbles/README.md) | `com.bluefish.prompt_bubbles` | 1.4.0 | 常用提示词存成气泡，内嵌聊天输入框上方，点一下即用 |
 
 ## 反馈
 
