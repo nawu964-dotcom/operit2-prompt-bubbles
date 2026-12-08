@@ -7,6 +7,12 @@
 /** 片段执行动作。 */
 export type SnippetAction = 'copy' | 'insert' | 'send';
 
+/** 片段的历史版本（v1.4.0）。每次编辑且内容真的变了才推入。 */
+export interface SnippetHistoryEntry {
+  content: string;
+  savedAt: number;
+}
+
 /** 一个提示词片段。 */
 export interface Snippet {
   id: string;
@@ -20,6 +26,19 @@ export interface Snippet {
   usedCount: number;
   /** 最近一次使用的时间戳（毫秒），没用过为 0。 */
   lastUsedAt: number;
+  /** 历史版本，最多保留 5 条，最新的在前（v1.4.0 新增）。 */
+  history: SnippetHistoryEntry[];
+  /** 占位符上次填过的值，按占位符名独立记忆（v1.4.0 新增）。 */
+  holderValues: Record<string, string>;
+}
+
+/** 片段链：把几条片段串成分步工作流（v1.4.0）。 */
+export interface SnippetChain {
+  id: string;
+  title: string;
+  /** 步骤引用的片段 id，按顺序执行。 */
+  stepIds: string[];
+  icon: string;
 }
 
 /** 呈现方式：仅页面 / 仅聊天内嵌 / 两者同时。 */
@@ -43,6 +62,8 @@ export interface BubblesConfig {
   sortMode: SortMode;
   /** AI 生成长度档位：short 短 / normal 标准 / detail 详细。只改提示词措辞。 */
   aiLength: 'short' | 'normal' | 'detail';
+  /** 是否在气泡左侧显示分类色点（v1.4.0 新增，默认开）。 */
+  showCategoryDot: boolean;
 }
 
 /** 存档根对象。 */
@@ -50,6 +71,8 @@ export interface BubblesData {
   version: number;
   snippets: Snippet[];
   config: BubblesConfig;
+  /** 片段链（v1.4.0 新增），与 snippets 平级。 */
+  chains: SnippetChain[];
   /**
    * 存档修订号：每次落盘自增。
    * 气泡条靠轮询它判断管理页有没有改过数据，从而不用重启就刷新。
@@ -88,6 +111,24 @@ export const MODES: readonly ModeMeta[] = [
 /** 气泡条可选的显示条数档位。 */
 export const COMPOSER_LIMITS: readonly number[] = [5, 8, 12] as const;
 
+/** 每条片段保留的历史版本上限（v1.4.0）。 */
+export const MAX_HISTORY = 5;
+
+/** 快照备份保留份数（v1.4.0）。 */
+export const MAX_SNAPSHOTS = 5;
+
+/** 分类色点调色板（v1.4.0）。取值偏中深，深浅色主题下都能看清。 */
+export const CATEGORY_COLORS: readonly string[] = [
+  '#3B82F6', // 蓝
+  '#10B981', // 绿
+  '#F59E0B', // 橙
+  '#EF4444', // 红
+  '#8B5CF6', // 紫
+  '#EC4899', // 粉
+  '#14B8A6', // 青
+  '#F97316', // 深橙
+] as const;
+
 /** 图标选项：Material PascalCase 名 + 界面显示的中文名。 */
 export const ICON_CHOICES: readonly { icon: string; label: string }[] = [
   { icon: 'ChatBubble', label: '聊天' },
@@ -122,6 +163,7 @@ export function defaultConfig(): BubblesConfig {
     aiContextLimit: 10,
     sortMode: 'manual',
     aiLength: 'normal',
+    showCategoryDot: true,
   };
 }
 
@@ -139,6 +181,8 @@ export function builtinSnippets(): Snippet[] {
       pinned: true,
       usedCount: 0,
       lastUsedAt: 0,
+      history: [],
+      holderValues: {},
     },
     {
       id: 'builtin-debug',
@@ -156,6 +200,8 @@ export function builtinSnippets(): Snippet[] {
       pinned: true,
       usedCount: 0,
       lastUsedAt: 0,
+      history: [],
+      holderValues: {},
     },
     {
       id: 'builtin-persona',
@@ -168,6 +214,8 @@ export function builtinSnippets(): Snippet[] {
       pinned: true,
       usedCount: 0,
       lastUsedAt: 0,
+      history: [],
+      holderValues: {},
     },
     {
       id: 'builtin-continue',
@@ -179,6 +227,8 @@ export function builtinSnippets(): Snippet[] {
       pinned: false,
       usedCount: 0,
       lastUsedAt: 0,
+      history: [],
+      holderValues: {},
     },
     {
       id: 'builtin-summary',
@@ -190,6 +240,8 @@ export function builtinSnippets(): Snippet[] {
       pinned: false,
       usedCount: 0,
       lastUsedAt: 0,
+      history: [],
+      holderValues: {},
     },
   ];
 }
@@ -228,6 +280,41 @@ export function wantsPage(config: BubblesConfig): boolean {
 }
 
 /**
+ * 归一化历史版本数组，最多保留 5 条，容忍残缺输入。
+ * @param raw 原始数组
+ */
+export function normalizeHistory(raw: unknown): SnippetHistoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const rows: SnippetHistoryEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const content = str(row.content);
+    if (!content) continue;
+    rows.push({ content, savedAt: num(row.savedAt, 0) });
+    if (rows.length >= MAX_HISTORY) break;
+  }
+  return rows;
+}
+
+/**
+ * 归一化占位符记忆，只保留字符串值。
+ * @param raw 原始对象
+ */
+export function normalizeHolderValues(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const src = raw as Record<string, unknown>;
+  for (const key of Object.keys(src)) {
+    const name = String(key).trim();
+    if (!name) continue;
+    const value = src[key];
+    if (typeof value === 'string') out[name] = value;
+  }
+  return out;
+}
+
+/**
  * 归一化单个片段，容忍残缺输入。
  * @param raw 原始对象
  */
@@ -245,7 +332,33 @@ export function normalizeSnippet(raw: unknown): Snippet {
     // 旧存档没有这两个字段，补默认值即可，不改动既有数据
     usedCount: num(item.usedCount, 0),
     lastUsedAt: num(item.lastUsedAt, 0),
+    // v1.4.0：旧存档补空数组 / 空对象
+    history: normalizeHistory(item.history),
+    holderValues: normalizeHolderValues(item.holderValues),
   };
+}
+
+/**
+ * 归一化片段链，剔除残缺项。
+ * @param raw 原始数组
+ */
+export function normalizeChains(raw: unknown): SnippetChain[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SnippetChain[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const stepIds = Array.isArray(row.stepIds)
+      ? row.stepIds.map(s => str(s).trim()).filter(s => !!s)
+      : [];
+    out.push({
+      id: str(row.id).trim() || makeId(),
+      title: str(row.title).trim() || '未命名链',
+      stepIds,
+      icon: str(row.icon).trim() || 'PlayArrow',
+    });
+  }
+  return out;
 }
 
 /**
@@ -271,6 +384,8 @@ export function normalizeData(raw: unknown): BubblesData {
   return {
     version: 1,
     snippets,
+    // v1.4.0：旧存档没有 chains，补空数组
+    chains: normalizeChains(src.chains),
     // 旧存档没有 rev，补 0
     rev: num(src.rev, 0),
     config: {
@@ -284,13 +399,14 @@ export function normalizeData(raw: unknown): BubblesData {
         : 10,
       sortMode,
       aiLength,
+      showCategoryDot: rawConfig.showCategoryDot !== false,
     },
   };
 }
 
 /** 创建空存档。 */
 export function defaultData(): BubblesData {
-  return { version: 1, snippets: builtinSnippets(), config: defaultConfig(), rev: 0 };
+  return { version: 1, snippets: builtinSnippets(), config: defaultConfig(), chains: [], rev: 0 };
 }
 
 /** 创建空片段。 */
@@ -305,6 +421,8 @@ export function emptySnippet(): Snippet {
     pinned: false,
     usedCount: 0,
     lastUsedAt: 0,
+    history: [],
+    holderValues: {},
   };
 }
 
@@ -390,8 +508,23 @@ export function upsertSnippet(data: BubblesData, snippet: unknown): BubblesData 
   const next = normalizeData(data);
   const incoming = normalizeSnippet(snippet);
   const index = next.snippets.findIndex(item => item.id === incoming.id);
-  if (index >= 0) next.snippets[index] = incoming;
-  else next.snippets.push(incoming);
+  if (index >= 0) {
+    // v1.4.0：内容真的变了才把旧内容推入历史，避免重复保存刷爆历史
+    const old = next.snippets[index];
+    if (old.content !== incoming.content) {
+      const pushed: SnippetHistoryEntry[] = [{ content: old.content, savedAt: Date.now() }].concat(
+        old.history || []
+      );
+      // 最多保留 MAX_HISTORY 条，最新的在前
+      incoming.history = pushed.slice(0, MAX_HISTORY);
+    } else {
+      // 内容没变：保留原历史，不要被表单里的空数组覆盖
+      incoming.history = old.history || [];
+    }
+    next.snippets[index] = incoming;
+  } else {
+    next.snippets.push(incoming);
+  }
   return next;
 }
 
@@ -630,4 +763,367 @@ export function joinSnippets(list: Snippet[]): string {
     .map(item => str(item && item.content).trim())
     .filter(Boolean)
     .join('\n\n');
+}
+
+// ===== v1.4.0 新增纯函数 =====
+
+/**
+ * 分类名 → 调色板颜色。同名永远得到同一颜色。
+ * @param category 分类名
+ */
+export function categoryColor(category: string): string {
+  const name = str(category).trim();
+  if (!name) return CATEGORY_COLORS[0];
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    hash = (hash * 31 + name.charCodeAt(i)) % 100000007;
+  }
+  return CATEGORY_COLORS[hash % CATEGORY_COLORS.length];
+}
+
+/**
+ * 从某条片段恢复一个历史版本（只返回新存档，由界面确认后再保存）。
+ * @param data 存档
+ * @param id 片段 id
+ * @param historyIndex 历史下标（0 为最近一条）
+ */
+export function restoreHistory(data: BubblesData, id: string, historyIndex: number): BubblesData {
+  const next = normalizeData(data);
+  const index = next.snippets.findIndex(item => item.id === id);
+  if (index < 0) return next;
+  const item = next.snippets[index];
+  const entry = (item.history || [])[historyIndex];
+  if (!entry) return next;
+  // 恢复时把当前内容也推入历史，这样「恢复」本身也可撤销
+  const pushed: SnippetHistoryEntry[] = [{ content: item.content, savedAt: Date.now() }].concat(
+    (item.history || []).filter((_, i) => i !== historyIndex)
+  );
+  next.snippets[index] = {
+    ...item,
+    content: entry.content,
+    history: pushed.slice(0, MAX_HISTORY),
+  };
+  return next;
+}
+
+/**
+ * 记住某条片段占位符填过的值。
+ * @param data 存档
+ * @param id 片段 id
+ * @param values 本次填写值
+ */
+export function rememberHolderValues(
+  data: BubblesData,
+  id: string,
+  values: Record<string, string>
+): BubblesData {
+  const next = normalizeData(data);
+  const index = next.snippets.findIndex(item => item.id === id);
+  if (index < 0) return next;
+  const merged: Record<string, string> = { ...(next.snippets[index].holderValues || {}) };
+  for (const key of Object.keys(values || {})) {
+    const name = str(key).trim();
+    if (!name) continue;
+    const value = str(values[key]);
+    if (value !== '') merged[name] = value;
+  }
+  next.snippets[index] = { ...next.snippets[index], holderValues: merged };
+  return next;
+}
+
+/**
+ * 清空某条片段的占位符记忆。
+ * @param data 存档
+ * @param id 片段 id
+ */
+export function clearHolderValues(data: BubblesData, id: string): BubblesData {
+  const next = normalizeData(data);
+  const index = next.snippets.findIndex(item => item.id === id);
+  if (index < 0) return next;
+  next.snippets[index] = { ...next.snippets[index], holderValues: {} };
+  return next;
+}
+
+/**
+ * 取某条片段的占位符预填值：只返回该片段真的用到的占位符。
+ * @param item 片段
+ */
+export function holderPrefill(item: Snippet): Record<string, string> {
+  const out: Record<string, string> = {};
+  const names = extractPlaceholders(item.content);
+  const saved = item.holderValues || {};
+  for (const name of names) {
+    if (builtinPlaceholder(name) !== null) continue; // 内置占位符自动算，不需要预填
+    if (Object.prototype.hasOwnProperty.call(saved, name)) out[name] = saved[name];
+  }
+  return out;
+}
+
+/**
+ * 片段链执行：把已删步骤跳过，返回真正要走的片段序列。
+ * @param data 存档
+ * @param chainId 链 id
+ * @returns 有效片段序列与缺失的步骤 id
+ */
+export function chainSteps(
+  data: BubblesData,
+  chainId: string
+): { steps: Snippet[]; missing: string[] } {
+  const chain = (data.chains || []).find(item => item.id === chainId);
+  if (!chain) return { steps: [], missing: [] };
+  const steps: Snippet[] = [];
+  const missing: string[] = [];
+  for (const stepId of chain.stepIds) {
+    const found = data.snippets.find(item => item.id === stepId);
+    if (found) steps.push(found);
+    else missing.push(stepId);
+  }
+  return { steps, missing };
+}
+
+/** 新建空链。 */
+export function emptyChain(): SnippetChain {
+  return { id: makeId(), title: '', stepIds: [], icon: 'PlayArrow' };
+}
+
+/**
+ * 新增或更新一条链。
+ * @param data 存档
+ * @param chain 链
+ */
+export function upsertChain(data: BubblesData, chain: unknown): BubblesData {
+  const next = normalizeData(data);
+  const incoming = normalizeChains([chain])[0];
+  if (!incoming) return next;
+  const index = next.chains.findIndex(item => item.id === incoming.id);
+  if (index >= 0) next.chains[index] = incoming;
+  else next.chains.push(incoming);
+  return next;
+}
+
+/**
+ * 删除一条链。
+ * @param data 存档
+ * @param id 链 id
+ */
+export function removeChain(data: BubblesData, id: string): BubblesData {
+  const next = normalizeData(data);
+  next.chains = next.chains.filter(item => item.id !== id);
+  return next;
+}
+
+/**
+ * 使用统计：按三组给出建议。
+ * @param data 存档
+ * @param now 时间基准
+ * @returns 分组结果
+ */
+export function usageReport(
+  data: BubblesData,
+  now = Date.now()
+): { neverUsed: Snippet[]; stale: Snippet[]; frequent: Snippet[]; total: number; categories: number; totalUses: number } {
+  const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
+  const list = data.snippets || [];
+  const neverUsed = list.filter(item => (item.usedCount || 0) === 0);
+  const stale = list.filter(
+    item => (item.usedCount || 0) > 0 && item.lastUsedAt > 0 && now - item.lastUsedAt > THIRTY_DAYS
+  );
+  // 高频：用过且次数排在前面，取前 5 条
+  const frequent = list
+    .filter(item => (item.usedCount || 0) >= 2)
+    .slice()
+    .sort((a, b) => (b.usedCount || 0) - (a.usedCount || 0))
+    .slice(0, 5);
+  return {
+    neverUsed,
+    stale,
+    frequent,
+    total: list.length,
+    categories: categoriesOf(data).length,
+    totalUses: list.reduce((sum, item) => sum + (item.usedCount || 0), 0),
+  };
+}
+
+/**
+ * 拼音首字母匹配：内置一份常用字映射，够用即可。
+ * @param text 待查文本
+ * @param query 用户输入的首字母（如 jjd）
+ */
+export function pinyinInitialsMatch(text: string, query: string): boolean {
+  const q = str(query).trim().toLowerCase();
+  if (!q) return false;
+  const initials = pinyinInitials(text);
+  return initials.indexOf(q) >= 0;
+}
+
+/** 常用字 → 拼音首字母。用数组表示避免对象字面量重复键。 */
+const PINYIN_PAIRS: readonly [string, string][] = [
+  ['交', 'j'], ['接', 'j'], ['文', 'w'], ['档', 'd'], ['角', 'j'], ['色', 's'], ['卡', 'k'],
+  ['规', 'g'], ['矩', 'j'], ['继', 'j'], ['续', 'x'], ['上', 's'], ['一', 'y'], ['轮', 'l'],
+  ['长', 'c'], ['排', 'p'], ['查', 'c'], ['指', 'z'], ['令', 'l'], ['三', 's'], ['句', 'j'],
+  ['话', 'h'], ['总', 'z'], ['结', 'j'], ['代', 'd'], ['码', 'm'], ['审', 's'], ['提', 't'],
+  ['示', 's'], ['词', 'c'], ['模', 'm'], ['板', 'b'], ['工', 'g'], ['具', 'j'], ['搜', 's'],
+  ['索', 's'], ['设', 's'], ['置', 'z'], ['灵', 'l'], ['感', 'g'], ['终', 'z'], ['端', 'd'],
+  ['书', 's'], ['签', 'q'], ['聊', 'l'], ['天', 't'], ['发', 'f'], ['送', 's'], ['复', 'f'],
+  ['制', 'z'], ['插', 'c'], ['入', 'r'], ['删', 's'], ['除', 'c'], ['编', 'b'], ['辑', 'j'],
+  ['保', 'b'], ['存', 'c'], ['导', 'd'], ['出', 'c'], ['分', 'f'], ['类', 'l'], ['顶', 'd'],
+  ['使', 's'], ['用', 'y'], ['统', 't'], ['计', 'j'], ['清', 'q'], ['理', 'l'], ['备', 'b'],
+  ['份', 'f'], ['快', 'k'], ['照', 'z'], ['恢', 'h'], ['链', 'l'], ['步', 'b'], ['骤', 'z'],
+  ['帮', 'b'], ['我', 'w'], ['写', 'x'], ['改', 'g'], ['优', 'y'], ['化', 'h'], ['批', 'p'],
+  ['量', 'l'], ['生', 's'], ['成', 'c'], ['历', 'l'], ['史', 's'], ['版', 'b'], ['本', 'b'],
+  ['占', 'z'], ['位', 'w'], ['符', 'f'], ['值', 'z'], ['记', 'j'], ['忆', 'y'], ['点', 'd'],
+  ['开', 'k'], ['关', 'g'], ['中', 'z'], ['英', 'y'], ['数', 's'], ['据', 'j'], ['库', 'k'],
+  ['口', 'k'], ['配', 'p'], ['项', 'x'], ['目', 'm'], ['测', 'c'], ['试', 's'], ['验', 'y'],
+  ['证', 'z'], ['部', 'b'], ['署', 's'], ['布', 'b'], ['传', 'c'], ['下', 'x'], ['载', 'z'],
+  ['安', 'a'], ['装', 'z'], ['启', 'q'], ['动', 'd'], ['运', 'y'], ['行', 'x'],
+] as const;
+
+/** 由数组构建查找表，同字取首个映射。 */
+const PINYIN_MAP: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const [ch, initial] of PINYIN_PAIRS) {
+    if (!map[ch]) map[ch] = initial;
+  }
+  return map;
+})();
+
+/**
+ * 把中文转成拼音首字母串；非中文原样保留小写。
+ * @param text 文本
+ */
+export function pinyinInitials(text: string): string {
+  const source = str(text);
+  let out = '';
+  for (const ch of source) {
+    const mapped = PINYIN_MAP[ch];
+    if (mapped) out += mapped;
+    else if (/[a-zA-Z]/.test(ch)) out += ch.toLowerCase();
+    else if (/[0-9]/.test(ch)) out += ch;
+  }
+  return out;
+}
+
+/**
+ * 增强搜索：标题 + 正文 + 拼音首字母。
+ * 与 filterSnippets 签名保持兼容，另加正文命中信息。
+ * @param list 片段列表
+ * @param query 关键词
+ * @param category 分类过滤（'全部' 或空表示不过滤）
+ * @returns 命中的片段 + 每个片段的命中类型
+ */
+export function searchSnippets(
+  list: Snippet[],
+  query: string,
+  category = '全部'
+): { items: Snippet[]; hits: Record<string, 'title' | 'content' | 'pinyin'> } {
+  const q = str(query).trim();
+  const cat = str(category).trim();
+  const base = list.filter(item => !cat || cat === '全部' || item.category === cat);
+  if (!q) return { items: base, hits: {} };
+
+  const lower = q.toLowerCase();
+  const items: Snippet[] = [];
+  const hits: Record<string, 'title' | 'content' | 'pinyin'> = {};
+
+  for (const item of base) {
+    if (str(item.title).toLowerCase().indexOf(lower) >= 0) {
+      items.push(item);
+      hits[item.id] = 'title';
+      continue;
+    }
+    // 拼音首字母：标题或正文都算
+    if (pinyinInitialsMatch(item.title + ' ' + item.content, lower)) {
+      items.push(item);
+      hits[item.id] = 'pinyin';
+      continue;
+    }
+    if (str(item.content).toLowerCase().indexOf(lower) >= 0) {
+      items.push(item);
+      hits[item.id] = 'content';
+    }
+  }
+  return { items, hits };
+}
+
+/**
+ * 取正文命中的上下文片段（前后各 20 字）。
+ * @param content 正文
+ * @param query 关键词
+ */
+export function contentExcerpt(content: string, query: string): string {
+  const text = str(content);
+  const q = str(query).trim();
+  if (!q) return '';
+  const index = text.toLowerCase().indexOf(q.toLowerCase());
+  if (index < 0) return '';
+  const start = Math.max(0, index - 20);
+  const end = Math.min(text.length, index + q.length + 20);
+  return (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+}
+
+/**
+ * 导出为 Markdown 清单（按分类分组）。
+ * @param data 存档
+ */
+export function exportMarkdown(data: BubblesData): string {
+  const lines: string[] = [];
+  lines.push('# 提示词气泡清单');
+  lines.push('');
+  lines.push('共 ' + data.snippets.length + ' 条片段。');
+  lines.push('');
+
+  const groups: Record<string, Snippet[]> = {};
+  for (const item of data.snippets) {
+    const key = str(item.category).trim() || '未分类';
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(item);
+  }
+
+  const ACTION_ZH: Record<string, string> = { copy: '复制', insert: '插入', send: '发送' };
+  for (const category of Object.keys(groups)) {
+    lines.push('## ' + category);
+    lines.push('');
+    for (const item of groups[category]) {
+      lines.push('### ' + item.title);
+      lines.push('');
+      lines.push(
+        '动作：' + (ACTION_ZH[item.action] || item.action) +
+        ' ｜ 分类：' + (item.category || '未分类') +
+        ' ｜ 置顶：' + (item.pinned ? '是' : '否')
+      );
+      lines.push('');
+      lines.push('```');
+      lines.push(item.content);
+      lines.push('```');
+      lines.push('');
+    }
+  }
+  return lines.join('\n');
+}
+
+/**
+ * 按标题精确匹配片段（供 /bubbles send 用）。
+ * @param data 存档
+ * @param title 标题
+ */
+export function findSnippetByTitle(data: BubblesData, title: string): Snippet | null {
+  const target = str(title).trim();
+  if (!target) return null;
+  return data.snippets.find(item => str(item.title).trim() === target) || null;
+}
+
+/**
+ * 快照轮转：把现有快照依次后移，最旧的丢弃。
+ * 返回新的快照文件名顺序（从旧到新）。
+ * @param existing 现有快照编号（1..5）
+ * @param max 上限
+ */
+export function rotateSnapshots(existing: number[], max = MAX_SNAPSHOTS): number[] {
+  const kept = existing
+    .filter(n => Number.isFinite(n) && n >= 1 && n <= max)
+    .sort((a, b) => a - b);
+  // 后移一位：1→2, 2→3 ... max 被丢弃
+  const shifted = kept.map(n => n + 1).filter(n => n <= max);
+  // 新的最新一份占用 1
+  return [1].concat(shifted).sort((a, b) => a - b);
 }
