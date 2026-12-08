@@ -189,7 +189,8 @@ function build(ctx) {
             exec(item, act, (0, core_1.applyPlaceholders)(item.content, {}));
             return;
         }
-        setHolderValues({});
+        // v1.4.0：用上次填过的值预填，只需改动的部分
+        setHolderValues((0, core_1.holderPrefill)(item));
         setHolders({ item, names, action: act });
     }
     /** 把占位符填好的文本送去执行。 */
@@ -199,8 +200,15 @@ function build(ctx) {
         const text = (0, core_1.applyPlaceholders)(holders.item.content, holderValues);
         const target = holders.item;
         const act = holders.action;
+        const filled = { ...holderValues };
         setHolders(null);
         setHolderValues({});
+        // v1.4.0：记住这次填的值，下次自动预填
+        if (data) {
+            const next = (0, core_1.rememberHolderValues)(data, target.id, filled);
+            setData(next);
+            (0, storage_1.saveData)(next).catch(() => undefined);
+        }
         exec(target, act, text);
     }
     /** 组合插入：把勾选的 2–3 条拼成一次插入。 */
@@ -500,6 +508,8 @@ function build(ctx) {
     });
     const pills = snippets.map(item => {
         const isPicked = picked.indexOf(item.id) >= 0;
+        // v1.4.0：分类色点开关
+        const showDot = data.config.showCategoryDot !== false;
         return UI.Surface({
             key: 'bar-pill-' + item.id,
             containerColor: isPicked ? cPrimary : cSurface,
@@ -516,6 +526,16 @@ function build(ctx) {
                 verticalAlignment: 'center',
                 padding: { start: 10, end: 6, top: 6, bottom: 6 },
                 content: [
+                    // v1.4.0 分类色点：固定 8dp，不改变胶囊高度
+                    showDot && String(item.category || '').trim()
+                        ? UI.Box({
+                            modifier: ctx.Modifier
+                                .size(8, 8)
+                                .background(isPicked ? '#FFFFFF' : (0, core_1.categoryColor)(item.category), { type: 'circle' }),
+                            content: [],
+                        })
+                        : null,
+                    showDot && String(item.category || '').trim() ? UI.Spacer({ width: 5 }) : null,
                     UI.Icon({
                         name: isPicked ? 'Check' : item.icon || 'ChatBubble',
                         size: 14,
