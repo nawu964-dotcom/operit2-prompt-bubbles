@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.bluefish.prompt_bubbles",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "api_version": "2.0.0",
   "main": "main.js",
   "public_api": "src/channel-api.ts",
@@ -10,7 +10,7 @@
     "en": "Prompt Bubbles"
   },
   "description": {
-    "zh": "把常用提示词存成胶囊气泡，点一下就用：气泡条直接内嵌在聊天输入框上方，或从侧边栏页面统一管理。支持复制 / 插入 / 直接发送、一键新建对话，以及分类、置顶、搜索与 JSON 导入导出。支持长按气泡出二级菜单、勾选 2–3 条组合插入、{{日期}} 这类变量占位符、最近使用排序，管理页改完气泡条自动刷新。也支持 AI 辅助「帮我写」与批量优化；v1.3.1 起 AI 生成会跨功能位回落、被截断时自动续写一次并如实提示，状态提示改为不占布局的浮层，不再遮挡气泡。\n\n说明：「插入对话框」功能暂时无法实现。",
+    "zh": "把常用提示词存成胶囊气泡，点一下就用：内嵌在聊天输入框上方，或从侧边栏统一管理。支持复制 / 插入 / 发送、分类、置顶、搜索、导入导出。长按气泡出菜单，可组合插入，支持 {{日期}} 这类占位符并记住上次填的值。片段可留 5 个历史版本随时恢复，可串成链分步走，自动快照备份，带使用统计。也支持 AI 辅助「帮我写」「帮我改」与批量优化。\n\n联网说明：开启 AI 辅助时会联网——你选定的对话消息与需求会经 Operit 发给你配置的模型。插件不收集其他数据，片段只存本机。\n\n开源：https://github.com/nawu964-dotcom/operit2-prompt-bubbles\n说明：「插入对话框」暂无法实现。",
     "en": "Save frequently used prompts as capsule bubbles and use them in one tap: inline above the chat input, or managed from a sidebar page. Copy / insert / send, one-tap new chat, categories, pinning, search and JSON import-export; long-press a bubble for a secondary menu, pick 2-3 snippets for a combined insert, and use {{date}} style placeholders. AI assist: \"write it for me\" generates a prompt from one sentence plus the current chat, and you can batch-optimize existing snippets.\n\nNetworking: with AI assist enabled, the plugin sends the last N messages of the selected chat plus your request to the model you configured, through Operit. This is a network request and the content leaves your device. The plugin itself collects and uploads nothing else; snippets and settings stay on your device.\n\nOpen source: https://github.com/nawu964-dotcom/operit2-prompt-bubbles\nIssues and suggestions are welcome.\n\nNote: direct insertion into the chat input is not available for now."
   },
   "author": [
