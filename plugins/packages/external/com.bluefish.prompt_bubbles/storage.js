@@ -5,6 +5,9 @@ exports.resolveDir = resolveDir;
 exports.readText = readText;
 exports.loadData = loadData;
 exports.saveData = saveData;
+exports.snapshotPath = snapshotPath;
+exports.listSnapshots = listSnapshots;
+exports.readSnapshot = readSnapshot;
 exports.peekRev = peekRev;
 exports.appendLog = appendLog;
 exports.readLog = readLog;
@@ -123,8 +126,107 @@ async function saveData(data) {
         onDisk = 0;
     }
     payload.rev = Math.max(payload.rev, onDisk) + 1;
+    // v1.4.0：写前先轮转一份快照。失败绝不阻塞正常保存。
+    await rotateSnapshot(dir);
     await Tools.Files.write(dir + '/' + DATA_FILE, JSON.stringify(payload, null, 2));
     return payload;
+}
+/** 快照文件名前缀。 */
+const SNAPSHOT_PREFIX = 'data.json.';
+/**
+ * 快照文件名。
+ * @param n 编号 1..MAX_SNAPSHOTS
+ */
+function snapshotPath(dir, n) {
+    return dir + '/' + SNAPSHOT_PREFIX + n;
+}
+/**
+ * 写入前轮转快照：data.json → data.json.1，旧的 .1 → .2，以此类推，满 5 份丢最旧。
+ * 任何异常都吞掉，绝不影响正常保存。
+ * @param dir 数据目录
+ */
+async function rotateSnapshot(dir) {
+    try {
+        let current = '';
+        try {
+            current = String((await readText(dir + '/' + DATA_FILE)) || '').trim();
+        }
+        catch {
+            current = '';
+        }
+        if (!current)
+            return; // 还没有存档，不用留快照
+        // 从最旧往新挪，避免覆盖。每份单独容错：读不到就当这份不存在。
+        for (let n = core_1.MAX_SNAPSHOTS - 1; n >= 1; n -= 1) {
+            const from = snapshotPath(dir, n);
+            const to = snapshotPath(dir, n + 1);
+            let text = '';
+            try {
+                text = String((await readText(from)) || '').trim();
+            }
+            catch {
+                text = '';
+            }
+            if (!text)
+                continue;
+            try {
+                await Tools.Files.write(to, text);
+            }
+            catch {
+                /* 单份失败不影响其它 */
+            }
+        }
+        // 现有存档成为最新一份
+        try {
+            await Tools.Files.write(snapshotPath(dir, 1), current);
+        }
+        catch {
+            /* 快照失败不阻塞保存 */
+        }
+    }
+    catch {
+        /* 轮转失败不得阻塞保存 */
+    }
+}
+/**
+ * 列出可用快照。
+ * @returns 快照列表（编号、时间、片段数），按编号升序（1 最新）
+ */
+async function listSnapshots() {
+    const dir = await resolveDir();
+    const out = [];
+    for (let n = 1; n <= core_1.MAX_SNAPSHOTS; n += 1) {
+        try {
+            const text = String((await readText(snapshotPath(dir, n))) || '').trim();
+            if (!text)
+                continue;
+            const parsed = JSON.parse(text);
+            const snippets = Array.isArray(parsed.snippets) ? parsed.snippets : [];
+            // 用 rev 当时间基准不可靠，这里用文件大小 + 片段数描述即可
+            out.push({ index: n, savedAt: 0, count: snippets.length, size: text.length });
+        }
+        catch {
+            /* 跳过坏快照 */
+        }
+    }
+    return out;
+}
+/**
+ * 读取某份快照的完整存档。
+ * @param n 编号
+ * @returns 存档；不存在或损坏返回 null
+ */
+async function readSnapshot(n) {
+    try {
+        const dir = await resolveDir();
+        const text = String((await readText(snapshotPath(dir, n))) || '').trim();
+        if (!text)
+            return null;
+        return (0, core_1.normalizeData)(JSON.parse(text));
+    }
+    catch {
+        return null;
+    }
 }
 /**
  * 只读 rev，不解析整份存档（气泡条每秒轮询用，尽量便宜）。
