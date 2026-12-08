@@ -333,3 +333,176 @@ test('1.3.1 splitTitle 清洗 Markdown 符号', () => {
   assert.strictEqual(out2.title, '代码审查');
   assert.ok(out2.content.indexOf('角色：') === 0);
 });
+// ===== v1.4.0 新增测试 =====
+
+test('1.4.0 旧存档补 history / holderValues / chains 默认值', () => {
+  const legacy = core.normalizeData({ snippets: [{ id: 'a', title: 't', content: 'c' }], config: {} });
+  assert.deepStrictEqual(legacy.snippets[0].history, []);
+  assert.deepStrictEqual(legacy.snippets[0].holderValues, {});
+  assert.deepStrictEqual(legacy.chains, []);
+  assert.strictEqual(legacy.config.showCategoryDot, true);
+});
+
+test('1.4.0 历史版本推入与淘汰上限 5 条', () => {
+  let data = core.defaultData();
+  const id = data.snippets[0].id;
+  data.snippets = [{ ...data.snippets[0], content: 'v1', history: [] }];
+  for (let i = 2; i <= 9; i += 1) {
+    const cur = data.snippets.find(s => s.id === id);
+    data = core.upsertSnippet(data, { ...cur, content: 'v' + i });
+  }
+  const item = data.snippets.find(s => s.id === id);
+  assert.strictEqual(item.history.length, 5, '历史应被截到 5 条');
+  // 最新的一条应该是上一版内容 v8
+  assert.strictEqual(item.history[0].content, 'v8');
+  assert.ok(item.history[0].savedAt > 0);
+});
+
+test('1.4.0 内容没变时不推历史', () => {
+  let data = core.defaultData();
+  const id = data.snippets[0].id;
+  data = core.upsertSnippet(data, { ...data.snippets[0], content: 'changed' });
+  const lenAfterFirst = data.snippets.find(s => s.id === id).history.length;
+  // 再存一次同样内容
+  const cur = data.snippets.find(s => s.id === id);
+  data = core.upsertSnippet(data, { ...cur });
+  assert.strictEqual(data.snippets.find(s => s.id === id).history.length, lenAfterFirst);
+});
+
+test('1.4.0 restoreHistory 把历史填回并保留当前内容', () => {
+  let data = core.defaultData();
+  const id = data.snippets[0].id;
+  data.snippets = [{ ...data.snippets[0], content: 'old', history: [] }];
+  data = core.upsertSnippet(data, { ...data.snippets[0], content: 'new' });
+  // 此时 history[0] 是 'old'
+  const restored = core.restoreHistory(data, id, 0);
+  const item = restored.snippets.find(s => s.id === id);
+  assert.strictEqual(item.content, 'old');
+  assert.strictEqual(item.history[0].content, 'new', '恢复时当前内容也应进历史');
+});
+
+test('1.4.0 占位符记忆：记住、预填、清空', () => {
+  let data = core.defaultData();
+  const id = data.snippets[0].id;
+  data.snippets = [{ ...data.snippets[0], content: '主题：{{主题}} 语气：{{语气}}', holderValues: {} }];
+  data = core.rememberHolderValues(data, id, { 主题: '测试', 语气: '正式' });
+  const item = data.snippets.find(s => s.id === id);
+  assert.strictEqual(item.holderValues['主题'], '测试');
+  const prefill = core.holderPrefill(item);
+  assert.strictEqual(prefill['主题'], '测试');
+  assert.strictEqual(prefill['语气'], '正式');
+  // 清空
+  const cleared = core.clearHolderValues(data, id);
+  assert.deepStrictEqual(cleared.snippets.find(s => s.id === id).holderValues, {});
+});
+
+test('1.4.0 holderPrefill 不返回内置占位符', () => {
+  const item = {
+    ...core.emptySnippet(),
+    content: '{{日期}} {{主题}}',
+    holderValues: { 日期: '不该预填', 主题: '该预填' },
+  };
+  const prefill = core.holderPrefill(item);
+  assert.strictEqual(prefill['日期'], undefined, '内置占位符自动算，不该预填');
+  assert.strictEqual(prefill['主题'], '该预填');
+});
+
+test('1.4.0 片段链跳过已删片段', () => {
+  let data = core.defaultData();
+  const a = data.snippets[0].id;
+  const b = data.snippets[1].id;
+  data = core.upsertChain(data, { id: 'c1', title: '链', stepIds: [a, 'deleted-id', b], icon: 'PlayArrow' });
+  const info = core.chainSteps(data, 'c1');
+  assert.strictEqual(info.steps.length, 2);
+  assert.deepStrictEqual(info.missing, ['deleted-id']);
+});
+
+test('1.4.0 搜索：正文命中与拼音首字母命中', () => {
+  const data = core.defaultData();
+  // 标题命中
+  const byTitle = core.searchSnippets(data.snippets, '交接', '全部');
+  assert.ok(byTitle.items.length > 0);
+  assert.strictEqual(byTitle.hits[byTitle.items[0].id], 'title');
+  // 拼音首字母 jjwd → 交接文档
+  const byPinyin = core.searchSnippets(data.snippets, 'jjwd', '全部');
+  assert.ok(byPinyin.items.length > 0, '拼音应能命中交接文档');
+  // 正文命中：内置片段正文里有「未完成」
+  const byContent = core.searchSnippets(data.snippets, '未完成', '全部');
+  assert.ok(byContent.items.length > 0);
+  assert.strictEqual(byContent.hits[byContent.items[0].id], 'content');
+});
+
+test('1.4.0 contentExcerpt 取前后各 20 字', () => {
+  const text = 'a'.repeat(50) + 'KEYWORD' + 'b'.repeat(50);
+  const excerpt = core.contentExcerpt(text, 'KEYWORD');
+  assert.ok(excerpt.indexOf('KEYWORD') >= 0);
+  assert.ok(excerpt.length < text.length, '应是截取而不是全文');
+  assert.ok(excerpt.indexOf('…') >= 0);
+});
+
+test('1.4.0 快照轮转顺序与上限', () => {
+  // 空 → 只有 1
+  assert.deepStrictEqual(core.rotateSnapshots([], 5), [1]);
+  // 已有 1,2 → 变成 1,2,3
+  assert.deepStrictEqual(core.rotateSnapshots([1, 2], 5), [1, 2, 3]);
+  // 已满 1..5 → 仍 1..5，最旧的 5 被丢弃
+  const full = core.rotateSnapshots([1, 2, 3, 4, 5], 5);
+  assert.deepStrictEqual(full, [1, 2, 3, 4, 5]);
+  assert.strictEqual(full.length, 5);
+});
+
+test('1.4.0 分类色点同名同色、不同名可不同', () => {
+  assert.strictEqual(core.categoryColor('模板'), core.categoryColor('模板'));
+  assert.ok(core.categoryColor('模板').startsWith('#'));
+  // 空分类回落调色板首色
+  assert.strictEqual(core.categoryColor(''), core.CATEGORY_COLORS[0]);
+});
+
+test('1.4.0 usageReport 三组建议', () => {
+  const now = Date.now();
+  const data = core.defaultData();
+  data.snippets = [
+    { ...core.emptySnippet(), id: 'n1', title: '没用过', usedCount: 0, lastUsedAt: 0 },
+    { ...core.emptySnippet(), id: 's1', title: '很久没用', usedCount: 3, lastUsedAt: now - 40 * 24 * 3600 * 1000 },
+    { ...core.emptySnippet(), id: 'f1', title: '高频', usedCount: 10, lastUsedAt: now },
+  ];
+  const report = core.usageReport(data, now);
+  assert.strictEqual(report.neverUsed.length, 1);
+  assert.strictEqual(report.neverUsed[0].id, 'n1');
+  assert.strictEqual(report.stale.length, 1);
+  assert.strictEqual(report.stale[0].id, 's1');
+  // frequent 取 usedCount>=2 的前 5 条：s1(3) 与 f1(10) 都满足，按次数倒序
+  assert.strictEqual(report.frequent.length, 2);
+  assert.strictEqual(report.frequent[0].id, 'f1');
+  assert.strictEqual(report.total, 3);
+  assert.strictEqual(report.totalUses, 13);
+});
+
+test('1.4.0 exportMarkdown 按分类分组', () => {
+  const data = core.defaultData();
+  const md = core.exportMarkdown(data);
+  assert.ok(md.indexOf('# 提示词气泡清单') === 0);
+  assert.ok(md.indexOf('## 模板') >= 0, '应含分类标题');
+  assert.ok(md.indexOf('```') >= 0, '正文应放在代码块里');
+  assert.ok(md.indexOf('交接文档') >= 0);
+});
+
+test('1.4.0 findSnippetByTitle 精确匹配', () => {
+  const data = core.defaultData();
+  const found = core.findSnippetByTitle(data, '交接文档');
+  assert.ok(found);
+  assert.strictEqual(found.title, '交接文档');
+  assert.strictEqual(core.findSnippetByTitle(data, '交接'), null, '必须是精确匹配');
+  assert.strictEqual(core.findSnippetByTitle(data, ''), null);
+});
+
+test('1.4.0 normalizeChains 剔除残缺项', () => {
+  const chains = core.normalizeChains([
+    { id: 'a', title: '好链', stepIds: ['s1', '', 's2'] },
+    null,
+    { title: '' },
+  ]);
+  assert.strictEqual(chains.length, 2);
+  assert.deepStrictEqual(chains[0].stepIds, ['s1', 's2']);
+  assert.strictEqual(chains[1].title, '未命名链');
+});
