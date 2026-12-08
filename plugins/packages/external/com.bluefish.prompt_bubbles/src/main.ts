@@ -6,7 +6,7 @@
  */
 import Page from './ui-page';
 import ComposerBar from './ui-composer';
-import { IPC_PENDING, startNewChat } from './actions';
+import { IPC_PENDING, startNewChat, runAction } from './actions';
 import { loadData, saveData, readLog, appendLog, readText, resolveDir, peekRev } from './storage';
 import {
   wantsComposer,
@@ -16,6 +16,15 @@ import {
   applyPlaceholders,
   extractPlaceholders,
   joinSnippets,
+  findSnippetByTitle,
+  defaultData,
+  upsertSnippet,
+  upsertChain,
+  chainSteps,
+  rotateSnapshots,
+  categoryColor,
+  exportMarkdown,
+  searchSnippets,
 } from './core';
 import { HookEvent, CoreCommandResult, LocalizedText } from './host';
 import { readContext, callModelAuto, AI_FUNCTION_TYPES, buildSystemWrite, looksTruncated } from './ai';
@@ -144,9 +153,13 @@ export function registerToolPkg(): boolean {
         zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志、aitest 测模型。',
         en: 'Prompt Bubbles maintenance: selftest, list, mode, autolog.',
       },
-      usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|autolog|aitest]',
+      usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|send <标题>|autolog|aitest]',
       args: [
-        { name: 'action', required: false, options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'autolog', 'aitest'] },
+        {
+          name: 'action',
+          required: false,
+          options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'send', 'autolog', 'aitest'],
+        },
         { name: 'mode', required: false, options: ['page', 'composer', 'both'] },
       ],
       function: onCoreCommand,
@@ -328,6 +341,36 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
     };
   }
 
+  // v1.4.0：/bubbles send <标题> —— 按标题精确匹配片段并执行发送
+  if (action === 'send') {
+    const title = argv.slice(1).join(' ').trim();
+    if (!title) {
+      return { stderr: '用法：/bubbles send <片段标题>', json: { ok: false } };
+    }
+    const data = await loadData();
+    const found = findSnippetByTitle(data, title);
+    if (!found) {
+      const all = data.snippets.map(item => item.title).filter(Boolean);
+      return {
+        stderr:
+          '找不到标题为「' + title + '」的片段。\n现有标题：\n' + all.map(t => '· ' + t).join('\n'),
+        json: { ok: false, titles: all },
+      };
+    }
+    // 无论该片段原动作是什么，这里都按发送执行（任务书要求）
+    const result = await runAction({ ...found, action: 'send' }, undefined, found.content);
+    const notes: string[] = [];
+    if (found.action !== 'send') {
+      notes.push('该片段原本的动作是「' + found.action + '」，本次按发送执行');
+    }
+    // runAction 失败时 message 本身已带「发送失败：」前缀，不要再拼一次
+    const head = result.message || (result.ok ? '已发送' : '发送失败');
+    return {
+      stdout: head + (notes.length ? '\n' + notes.join('\n') : ''),
+      json: { ok: result.ok, title: found.title, originalAction: found.action },
+    };
+  }
+
   if (action === 'aitest') {
     const ctx = await readContext(3);
     const probeData = await loadData();
@@ -441,6 +484,78 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
   );
   const legacyLen = normalizeData({ config: {} });
   record('旧存档补 aiLength', legacyLen.config.aiLength === 'normal', '→ ' + legacyLen.config.aiLength);
+
+  // ===== v1.4.0 新增自检 =====
+  const legacyFull = normalizeData({ snippets: [{ id: 'h', title: '旧', content: 'x' }], config: {} });
+  record(
+    '旧存档补 history/holderValues/chains',
+    Array.isArray(legacyFull.snippets[0].history) &&
+      legacyFull.snippets[0].history.length === 0 &&
+      typeof legacyFull.snippets[0].holderValues === 'object' &&
+      Array.isArray(legacyFull.chains),
+    'history=0 holderValues={} chains=0'
+  );
+
+  // 历史推入与淘汰上限
+  let histData = defaultData();
+  histData.snippets = [{ ...histData.snippets[0], history: [], content: 'v1' }];
+  const histId = histData.snippets[0].id;
+  for (let i = 2; i <= 8; i += 1) {
+    const cur = histData.snippets.find(s => s.id === histId)!;
+    histData = upsertSnippet(histData, { ...cur, content: 'v' + i });
+  }
+  const histLen = histData.snippets.find(s => s.id === histId)!.history.length;
+  record('历史版本上限 5 条', histLen === 5, '实际 ' + histLen + ' 条');
+
+  // 内容没变不推历史
+  const before = histData.snippets.find(s => s.id === histId)!;
+  const sameData = upsertSnippet(histData, { ...before });
+  record(
+    '内容没变不推历史',
+    sameData.snippets.find(s => s.id === histId)!.history.length === histLen,
+    '仍为 ' + histLen + ' 条'
+  );
+
+  // 搜索：正文与拼音首字母
+  const searchData = defaultData();
+  const bodyHit = searchSnippets(searchData.snippets, '交接文档', '全部');
+  const pyHit = searchSnippets(searchData.snippets, 'jjwd', '全部');
+  const bodyOnly = searchSnippets(searchData.snippets, '未完成', '全部');
+  record(
+    '搜索标题/正文/拼音',
+    bodyHit.items.length > 0 && pyHit.items.length > 0 && bodyOnly.hits[bodyOnly.items[0] ? bodyOnly.items[0].id : ''] === 'content',
+    '标题 ' + bodyHit.items.length + ' 条 / 拼音 ' + pyHit.items.length + ' 条 / 正文 ' + bodyOnly.items.length + ' 条'
+  );
+
+  // 片段链跳过已删片段
+  let chainData = defaultData();
+  const stepA = chainData.snippets[0].id;
+  const stepB = chainData.snippets[1].id;
+  chainData = upsertChain(chainData, { id: 'c1', title: '测试链', stepIds: [stepA, 'gone', stepB], icon: 'PlayArrow' });
+  const chainInfo = chainSteps(chainData, 'c1');
+  record(
+    '链跳过已删片段',
+    chainInfo.steps.length === 2 && chainInfo.missing.length === 1,
+    '有效 ' + chainInfo.steps.length + ' 步 / 缺失 ' + chainInfo.missing.length
+  );
+
+  // 快照轮转顺序与上限
+  const rot = rotateSnapshots([1, 2, 3, 4, 5], 5);
+  record(
+    '快照轮转上限',
+    rot.length === 5 && rot[0] === 1 && rot[4] === 5,
+    rot.join(',')
+  );
+
+  // 分类色点
+  const colorA = categoryColor('模板');
+  const colorB = categoryColor('模板');
+  const colorC = categoryColor('其他');
+  record('分类色点同名同色', colorA === colorB && !!colorA, colorA + ' vs ' + colorC);
+
+  // Markdown 导出
+  const md = exportMarkdown(defaultData());
+  record('Markdown 导出', md.indexOf('# 提示词气泡清单') === 0 && md.indexOf('```') > 0, md.length + ' 字符');
 
   const beforeLog = await readLog();
   await onAppStart({ eventName: 'selftest' });
