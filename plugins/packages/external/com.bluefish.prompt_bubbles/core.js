@@ -5,13 +5,16 @@
  * 这里刻意不碰任何宿主 API，方便 tests/ 里直接 import 做单元测试。
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.LEGACY_MODE_MAP = exports.ICON_CHOICES = exports.COMPOSER_LIMITS = exports.MODES = exports.ACTIONS = void 0;
+exports.LEGACY_MODE_MAP = exports.ICON_CHOICES = exports.CATEGORY_COLORS = exports.MAX_SNAPSHOTS = exports.MAX_HISTORY = exports.COMPOSER_LIMITS = exports.MODES = exports.ACTIONS = void 0;
 exports.defaultConfig = defaultConfig;
 exports.builtinSnippets = builtinSnippets;
 exports.makeId = makeId;
 exports.wantsComposer = wantsComposer;
 exports.wantsPage = wantsPage;
+exports.normalizeHistory = normalizeHistory;
+exports.normalizeHolderValues = normalizeHolderValues;
 exports.normalizeSnippet = normalizeSnippet;
+exports.normalizeChains = normalizeChains;
 exports.normalizeData = normalizeData;
 exports.defaultData = defaultData;
 exports.emptySnippet = emptySnippet;
@@ -31,6 +34,23 @@ exports.extractPlaceholders = extractPlaceholders;
 exports.builtinPlaceholder = builtinPlaceholder;
 exports.applyPlaceholders = applyPlaceholders;
 exports.joinSnippets = joinSnippets;
+exports.categoryColor = categoryColor;
+exports.restoreHistory = restoreHistory;
+exports.rememberHolderValues = rememberHolderValues;
+exports.clearHolderValues = clearHolderValues;
+exports.holderPrefill = holderPrefill;
+exports.chainSteps = chainSteps;
+exports.emptyChain = emptyChain;
+exports.upsertChain = upsertChain;
+exports.removeChain = removeChain;
+exports.usageReport = usageReport;
+exports.pinyinInitialsMatch = pinyinInitialsMatch;
+exports.pinyinInitials = pinyinInitials;
+exports.searchSnippets = searchSnippets;
+exports.contentExcerpt = contentExcerpt;
+exports.exportMarkdown = exportMarkdown;
+exports.findSnippetByTitle = findSnippetByTitle;
+exports.rotateSnapshots = rotateSnapshots;
 /** 可选动作，顺序即界面展示顺序。 */
 exports.ACTIONS = [
     { id: 'copy', label: '复制', icon: 'ContentCopy' },
@@ -45,6 +65,21 @@ exports.MODES = [
 ];
 /** 气泡条可选的显示条数档位。 */
 exports.COMPOSER_LIMITS = [5, 8, 12];
+/** 每条片段保留的历史版本上限（v1.4.0）。 */
+exports.MAX_HISTORY = 5;
+/** 快照备份保留份数（v1.4.0）。 */
+exports.MAX_SNAPSHOTS = 5;
+/** 分类色点调色板（v1.4.0）。取值偏中深，深浅色主题下都能看清。 */
+exports.CATEGORY_COLORS = [
+    '#3B82F6', // 蓝
+    '#10B981', // 绿
+    '#F59E0B', // 橙
+    '#EF4444', // 红
+    '#8B5CF6', // 紫
+    '#EC4899', // 粉
+    '#14B8A6', // 青
+    '#F97316', // 深橙
+];
 /** 图标选项：Material PascalCase 名 + 界面显示的中文名。 */
 exports.ICON_CHOICES = [
     { icon: 'ChatBubble', label: '聊天' },
@@ -77,6 +112,7 @@ function defaultConfig() {
         aiContextLimit: 10,
         sortMode: 'manual',
         aiLength: 'normal',
+        showCategoryDot: true,
     };
 }
 /** 内置片段：可编辑、可删除。 */
@@ -92,6 +128,8 @@ function builtinSnippets() {
             pinned: true,
             usedCount: 0,
             lastUsedAt: 0,
+            history: [],
+            holderValues: {},
         },
         {
             id: 'builtin-debug',
@@ -108,6 +146,8 @@ function builtinSnippets() {
             pinned: true,
             usedCount: 0,
             lastUsedAt: 0,
+            history: [],
+            holderValues: {},
         },
         {
             id: 'builtin-persona',
@@ -119,6 +159,8 @@ function builtinSnippets() {
             pinned: true,
             usedCount: 0,
             lastUsedAt: 0,
+            history: [],
+            holderValues: {},
         },
         {
             id: 'builtin-continue',
@@ -130,6 +172,8 @@ function builtinSnippets() {
             pinned: false,
             usedCount: 0,
             lastUsedAt: 0,
+            history: [],
+            holderValues: {},
         },
         {
             id: 'builtin-summary',
@@ -141,6 +185,8 @@ function builtinSnippets() {
             pinned: false,
             usedCount: 0,
             lastUsedAt: 0,
+            history: [],
+            holderValues: {},
         },
     ];
 }
@@ -174,6 +220,46 @@ function wantsPage(config) {
     return config.mode === 'page' || config.mode === 'both';
 }
 /**
+ * 归一化历史版本数组，最多保留 5 条，容忍残缺输入。
+ * @param raw 原始数组
+ */
+function normalizeHistory(raw) {
+    if (!Array.isArray(raw))
+        return [];
+    const rows = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object')
+            continue;
+        const row = item;
+        const content = str(row.content);
+        if (!content)
+            continue;
+        rows.push({ content, savedAt: num(row.savedAt, 0) });
+        if (rows.length >= exports.MAX_HISTORY)
+            break;
+    }
+    return rows;
+}
+/**
+ * 归一化占位符记忆，只保留字符串值。
+ * @param raw 原始对象
+ */
+function normalizeHolderValues(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object')
+        return out;
+    const src = raw;
+    for (const key of Object.keys(src)) {
+        const name = String(key).trim();
+        if (!name)
+            continue;
+        const value = src[key];
+        if (typeof value === 'string')
+            out[name] = value;
+    }
+    return out;
+}
+/**
  * 归一化单个片段，容忍残缺输入。
  * @param raw 原始对象
  */
@@ -191,7 +277,34 @@ function normalizeSnippet(raw) {
         // 旧存档没有这两个字段，补默认值即可，不改动既有数据
         usedCount: num(item.usedCount, 0),
         lastUsedAt: num(item.lastUsedAt, 0),
+        // v1.4.0：旧存档补空数组 / 空对象
+        history: normalizeHistory(item.history),
+        holderValues: normalizeHolderValues(item.holderValues),
     };
+}
+/**
+ * 归一化片段链，剔除残缺项。
+ * @param raw 原始数组
+ */
+function normalizeChains(raw) {
+    if (!Array.isArray(raw))
+        return [];
+    const out = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object')
+            continue;
+        const row = item;
+        const stepIds = Array.isArray(row.stepIds)
+            ? row.stepIds.map(s => str(s).trim()).filter(s => !!s)
+            : [];
+        out.push({
+            id: str(row.id).trim() || makeId(),
+            title: str(row.title).trim() || '未命名链',
+            stepIds,
+            icon: str(row.icon).trim() || 'PlayArrow',
+        });
+    }
+    return out;
 }
 /**
  * 归一化整个存档，并完成旧版本迁移。
@@ -212,6 +325,8 @@ function normalizeData(raw) {
     return {
         version: 1,
         snippets,
+        // v1.4.0：旧存档没有 chains，补空数组
+        chains: normalizeChains(src.chains),
         // 旧存档没有 rev，补 0
         rev: num(src.rev, 0),
         config: {
@@ -225,12 +340,13 @@ function normalizeData(raw) {
                 : 10,
             sortMode,
             aiLength,
+            showCategoryDot: rawConfig.showCategoryDot !== false,
         },
     };
 }
 /** 创建空存档。 */
 function defaultData() {
-    return { version: 1, snippets: builtinSnippets(), config: defaultConfig(), rev: 0 };
+    return { version: 1, snippets: builtinSnippets(), config: defaultConfig(), chains: [], rev: 0 };
 }
 /** 创建空片段。 */
 function emptySnippet() {
@@ -244,6 +360,8 @@ function emptySnippet() {
         pinned: false,
         usedCount: 0,
         lastUsedAt: 0,
+        history: [],
+        holderValues: {},
     };
 }
 /**
@@ -323,10 +441,23 @@ function upsertSnippet(data, snippet) {
     const next = normalizeData(data);
     const incoming = normalizeSnippet(snippet);
     const index = next.snippets.findIndex(item => item.id === incoming.id);
-    if (index >= 0)
+    if (index >= 0) {
+        // v1.4.0：内容真的变了才把旧内容推入历史，避免重复保存刷爆历史
+        const old = next.snippets[index];
+        if (old.content !== incoming.content) {
+            const pushed = [{ content: old.content, savedAt: Date.now() }].concat(old.history || []);
+            // 最多保留 MAX_HISTORY 条，最新的在前
+            incoming.history = pushed.slice(0, exports.MAX_HISTORY);
+        }
+        else {
+            // 内容没变：保留原历史，不要被表单里的空数组覆盖
+            incoming.history = old.history || [];
+        }
         next.snippets[index] = incoming;
-    else
+    }
+    else {
         next.snippets.push(incoming);
+    }
     return next;
 }
 /**
@@ -533,4 +664,348 @@ function joinSnippets(list) {
         .map(item => str(item && item.content).trim())
         .filter(Boolean)
         .join('\n\n');
+}
+// ===== v1.4.0 新增纯函数 =====
+/**
+ * 分类名 → 调色板颜色。同名永远得到同一颜色。
+ * @param category 分类名
+ */
+function categoryColor(category) {
+    const name = str(category).trim();
+    if (!name)
+        return exports.CATEGORY_COLORS[0];
+    let hash = 0;
+    for (let i = 0; i < name.length; i += 1) {
+        hash = (hash * 31 + name.charCodeAt(i)) % 100000007;
+    }
+    return exports.CATEGORY_COLORS[hash % exports.CATEGORY_COLORS.length];
+}
+/**
+ * 从某条片段恢复一个历史版本（只返回新存档，由界面确认后再保存）。
+ * @param data 存档
+ * @param id 片段 id
+ * @param historyIndex 历史下标（0 为最近一条）
+ */
+function restoreHistory(data, id, historyIndex) {
+    const next = normalizeData(data);
+    const index = next.snippets.findIndex(item => item.id === id);
+    if (index < 0)
+        return next;
+    const item = next.snippets[index];
+    const entry = (item.history || [])[historyIndex];
+    if (!entry)
+        return next;
+    // 恢复时把当前内容也推入历史，这样「恢复」本身也可撤销
+    const pushed = [{ content: item.content, savedAt: Date.now() }].concat((item.history || []).filter((_, i) => i !== historyIndex));
+    next.snippets[index] = {
+        ...item,
+        content: entry.content,
+        history: pushed.slice(0, exports.MAX_HISTORY),
+    };
+    return next;
+}
+/**
+ * 记住某条片段占位符填过的值。
+ * @param data 存档
+ * @param id 片段 id
+ * @param values 本次填写值
+ */
+function rememberHolderValues(data, id, values) {
+    const next = normalizeData(data);
+    const index = next.snippets.findIndex(item => item.id === id);
+    if (index < 0)
+        return next;
+    const merged = { ...(next.snippets[index].holderValues || {}) };
+    for (const key of Object.keys(values || {})) {
+        const name = str(key).trim();
+        if (!name)
+            continue;
+        const value = str(values[key]);
+        if (value !== '')
+            merged[name] = value;
+    }
+    next.snippets[index] = { ...next.snippets[index], holderValues: merged };
+    return next;
+}
+/**
+ * 清空某条片段的占位符记忆。
+ * @param data 存档
+ * @param id 片段 id
+ */
+function clearHolderValues(data, id) {
+    const next = normalizeData(data);
+    const index = next.snippets.findIndex(item => item.id === id);
+    if (index < 0)
+        return next;
+    next.snippets[index] = { ...next.snippets[index], holderValues: {} };
+    return next;
+}
+/**
+ * 取某条片段的占位符预填值：只返回该片段真的用到的占位符。
+ * @param item 片段
+ */
+function holderPrefill(item) {
+    const out = {};
+    const names = extractPlaceholders(item.content);
+    const saved = item.holderValues || {};
+    for (const name of names) {
+        if (builtinPlaceholder(name) !== null)
+            continue; // 内置占位符自动算，不需要预填
+        if (Object.prototype.hasOwnProperty.call(saved, name))
+            out[name] = saved[name];
+    }
+    return out;
+}
+/**
+ * 片段链执行：把已删步骤跳过，返回真正要走的片段序列。
+ * @param data 存档
+ * @param chainId 链 id
+ * @returns 有效片段序列与缺失的步骤 id
+ */
+function chainSteps(data, chainId) {
+    const chain = (data.chains || []).find(item => item.id === chainId);
+    if (!chain)
+        return { steps: [], missing: [] };
+    const steps = [];
+    const missing = [];
+    for (const stepId of chain.stepIds) {
+        const found = data.snippets.find(item => item.id === stepId);
+        if (found)
+            steps.push(found);
+        else
+            missing.push(stepId);
+    }
+    return { steps, missing };
+}
+/** 新建空链。 */
+function emptyChain() {
+    return { id: makeId(), title: '', stepIds: [], icon: 'PlayArrow' };
+}
+/**
+ * 新增或更新一条链。
+ * @param data 存档
+ * @param chain 链
+ */
+function upsertChain(data, chain) {
+    const next = normalizeData(data);
+    const incoming = normalizeChains([chain])[0];
+    if (!incoming)
+        return next;
+    const index = next.chains.findIndex(item => item.id === incoming.id);
+    if (index >= 0)
+        next.chains[index] = incoming;
+    else
+        next.chains.push(incoming);
+    return next;
+}
+/**
+ * 删除一条链。
+ * @param data 存档
+ * @param id 链 id
+ */
+function removeChain(data, id) {
+    const next = normalizeData(data);
+    next.chains = next.chains.filter(item => item.id !== id);
+    return next;
+}
+/**
+ * 使用统计：按三组给出建议。
+ * @param data 存档
+ * @param now 时间基准
+ * @returns 分组结果
+ */
+function usageReport(data, now = Date.now()) {
+    const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
+    const list = data.snippets || [];
+    const neverUsed = list.filter(item => (item.usedCount || 0) === 0);
+    const stale = list.filter(item => (item.usedCount || 0) > 0 && item.lastUsedAt > 0 && now - item.lastUsedAt > THIRTY_DAYS);
+    // 高频：用过且次数排在前面，取前 5 条
+    const frequent = list
+        .filter(item => (item.usedCount || 0) >= 2)
+        .slice()
+        .sort((a, b) => (b.usedCount || 0) - (a.usedCount || 0))
+        .slice(0, 5);
+    return {
+        neverUsed,
+        stale,
+        frequent,
+        total: list.length,
+        categories: categoriesOf(data).length,
+        totalUses: list.reduce((sum, item) => sum + (item.usedCount || 0), 0),
+    };
+}
+/**
+ * 拼音首字母匹配：内置一份常用字映射，够用即可。
+ * @param text 待查文本
+ * @param query 用户输入的首字母（如 jjd）
+ */
+function pinyinInitialsMatch(text, query) {
+    const q = str(query).trim().toLowerCase();
+    if (!q)
+        return false;
+    const initials = pinyinInitials(text);
+    return initials.indexOf(q) >= 0;
+}
+/** 常用字 → 拼音首字母。用数组表示避免对象字面量重复键。 */
+const PINYIN_PAIRS = [
+    ['交', 'j'], ['接', 'j'], ['文', 'w'], ['档', 'd'], ['角', 'j'], ['色', 's'], ['卡', 'k'],
+    ['规', 'g'], ['矩', 'j'], ['继', 'j'], ['续', 'x'], ['上', 's'], ['一', 'y'], ['轮', 'l'],
+    ['长', 'c'], ['排', 'p'], ['查', 'c'], ['指', 'z'], ['令', 'l'], ['三', 's'], ['句', 'j'],
+    ['话', 'h'], ['总', 'z'], ['结', 'j'], ['代', 'd'], ['码', 'm'], ['审', 's'], ['提', 't'],
+    ['示', 's'], ['词', 'c'], ['模', 'm'], ['板', 'b'], ['工', 'g'], ['具', 'j'], ['搜', 's'],
+    ['索', 's'], ['设', 's'], ['置', 'z'], ['灵', 'l'], ['感', 'g'], ['终', 'z'], ['端', 'd'],
+    ['书', 's'], ['签', 'q'], ['聊', 'l'], ['天', 't'], ['发', 'f'], ['送', 's'], ['复', 'f'],
+    ['制', 'z'], ['插', 'c'], ['入', 'r'], ['删', 's'], ['除', 'c'], ['编', 'b'], ['辑', 'j'],
+    ['保', 'b'], ['存', 'c'], ['导', 'd'], ['出', 'c'], ['分', 'f'], ['类', 'l'], ['顶', 'd'],
+    ['使', 's'], ['用', 'y'], ['统', 't'], ['计', 'j'], ['清', 'q'], ['理', 'l'], ['备', 'b'],
+    ['份', 'f'], ['快', 'k'], ['照', 'z'], ['恢', 'h'], ['链', 'l'], ['步', 'b'], ['骤', 'z'],
+    ['帮', 'b'], ['我', 'w'], ['写', 'x'], ['改', 'g'], ['优', 'y'], ['化', 'h'], ['批', 'p'],
+    ['量', 'l'], ['生', 's'], ['成', 'c'], ['历', 'l'], ['史', 's'], ['版', 'b'], ['本', 'b'],
+    ['占', 'z'], ['位', 'w'], ['符', 'f'], ['值', 'z'], ['记', 'j'], ['忆', 'y'], ['点', 'd'],
+    ['开', 'k'], ['关', 'g'], ['中', 'z'], ['英', 'y'], ['数', 's'], ['据', 'j'], ['库', 'k'],
+    ['口', 'k'], ['配', 'p'], ['项', 'x'], ['目', 'm'], ['测', 'c'], ['试', 's'], ['验', 'y'],
+    ['证', 'z'], ['部', 'b'], ['署', 's'], ['布', 'b'], ['传', 'c'], ['下', 'x'], ['载', 'z'],
+    ['安', 'a'], ['装', 'z'], ['启', 'q'], ['动', 'd'], ['运', 'y'], ['行', 'x'],
+];
+/** 由数组构建查找表，同字取首个映射。 */
+const PINYIN_MAP = (() => {
+    const map = {};
+    for (const [ch, initial] of PINYIN_PAIRS) {
+        if (!map[ch])
+            map[ch] = initial;
+    }
+    return map;
+})();
+/**
+ * 把中文转成拼音首字母串；非中文原样保留小写。
+ * @param text 文本
+ */
+function pinyinInitials(text) {
+    const source = str(text);
+    let out = '';
+    for (const ch of source) {
+        const mapped = PINYIN_MAP[ch];
+        if (mapped)
+            out += mapped;
+        else if (/[a-zA-Z]/.test(ch))
+            out += ch.toLowerCase();
+        else if (/[0-9]/.test(ch))
+            out += ch;
+    }
+    return out;
+}
+/**
+ * 增强搜索：标题 + 正文 + 拼音首字母。
+ * 与 filterSnippets 签名保持兼容，另加正文命中信息。
+ * @param list 片段列表
+ * @param query 关键词
+ * @param category 分类过滤（'全部' 或空表示不过滤）
+ * @returns 命中的片段 + 每个片段的命中类型
+ */
+function searchSnippets(list, query, category = '全部') {
+    const q = str(query).trim();
+    const cat = str(category).trim();
+    const base = list.filter(item => !cat || cat === '全部' || item.category === cat);
+    if (!q)
+        return { items: base, hits: {} };
+    const lower = q.toLowerCase();
+    const items = [];
+    const hits = {};
+    for (const item of base) {
+        if (str(item.title).toLowerCase().indexOf(lower) >= 0) {
+            items.push(item);
+            hits[item.id] = 'title';
+            continue;
+        }
+        // 拼音首字母：标题或正文都算
+        if (pinyinInitialsMatch(item.title + ' ' + item.content, lower)) {
+            items.push(item);
+            hits[item.id] = 'pinyin';
+            continue;
+        }
+        if (str(item.content).toLowerCase().indexOf(lower) >= 0) {
+            items.push(item);
+            hits[item.id] = 'content';
+        }
+    }
+    return { items, hits };
+}
+/**
+ * 取正文命中的上下文片段（前后各 20 字）。
+ * @param content 正文
+ * @param query 关键词
+ */
+function contentExcerpt(content, query) {
+    const text = str(content);
+    const q = str(query).trim();
+    if (!q)
+        return '';
+    const index = text.toLowerCase().indexOf(q.toLowerCase());
+    if (index < 0)
+        return '';
+    const start = Math.max(0, index - 20);
+    const end = Math.min(text.length, index + q.length + 20);
+    return (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+}
+/**
+ * 导出为 Markdown 清单（按分类分组）。
+ * @param data 存档
+ */
+function exportMarkdown(data) {
+    const lines = [];
+    lines.push('# 提示词气泡清单');
+    lines.push('');
+    lines.push('共 ' + data.snippets.length + ' 条片段。');
+    lines.push('');
+    const groups = {};
+    for (const item of data.snippets) {
+        const key = str(item.category).trim() || '未分类';
+        if (!groups[key])
+            groups[key] = [];
+        groups[key].push(item);
+    }
+    const ACTION_ZH = { copy: '复制', insert: '插入', send: '发送' };
+    for (const category of Object.keys(groups)) {
+        lines.push('## ' + category);
+        lines.push('');
+        for (const item of groups[category]) {
+            lines.push('### ' + item.title);
+            lines.push('');
+            lines.push('动作：' + (ACTION_ZH[item.action] || item.action) +
+                ' ｜ 分类：' + (item.category || '未分类') +
+                ' ｜ 置顶：' + (item.pinned ? '是' : '否'));
+            lines.push('');
+            lines.push('```');
+            lines.push(item.content);
+            lines.push('```');
+            lines.push('');
+        }
+    }
+    return lines.join('\n');
+}
+/**
+ * 按标题精确匹配片段（供 /bubbles send 用）。
+ * @param data 存档
+ * @param title 标题
+ */
+function findSnippetByTitle(data, title) {
+    const target = str(title).trim();
+    if (!target)
+        return null;
+    return data.snippets.find(item => str(item.title).trim() === target) || null;
+}
+/**
+ * 快照轮转：把现有快照依次后移，最旧的丢弃。
+ * 返回新的快照文件名顺序（从旧到新）。
+ * @param existing 现有快照编号（1..5）
+ * @param max 上限
+ */
+function rotateSnapshots(existing, max = exports.MAX_SNAPSHOTS) {
+    const kept = existing
+        .filter(n => Number.isFinite(n) && n >= 1 && n <= max)
+        .sort((a, b) => a - b);
+    // 后移一位：1→2, 2→3 ... max 被丢弃
+    const shifted = kept.map(n => n + 1).filter(n => n <= max);
+    // 新的最新一份占用 1
+    return [1].concat(shifted).sort((a, b) => a - b);
 }
