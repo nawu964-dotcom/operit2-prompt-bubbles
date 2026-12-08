@@ -93,6 +93,30 @@ function build(ctx) {
     // 占位符填写
     const [holders, setHolders] = ctx.useState('holders', null);
     const [holderValues, setHolderValues] = ctx.useState('holderValues', {});
+    // ===== v1.4.0 新增状态 =====
+    /** 正在查看历史版本的片段 id（空串表示没打开）。 */
+    const [historyFor, setHistoryFor] = ctx.useState('historyFor', '');
+    /** 单条「帮我改」的目标片段 id。 */
+    const [rewriteFor, setRewriteFor] = ctx.useState('rewriteFor', '');
+    /** 「帮我改」的要求输入。 */
+    const [rewriteAsk, setRewriteAsk] = ctx.useState('rewriteAsk', '');
+    /** 「帮我改」是否带上对话上下文。 */
+    const [rewriteUseCtx, setRewriteUseCtx] = ctx.useState('rewriteUseCtx', false);
+    /** 「帮我改」的生成结果（待确认）。 */
+    const [rewriteDraft, setRewriteDraft] = ctx.useState('rewriteDraft', null);
+    const [rewriteBusy, setRewriteBusy] = ctx.useState('rewriteBusy', false);
+    /** 片段链管理：正在编辑的链 id（空串表示没在编辑）。 */
+    const [chainEdit, setChainEdit] = ctx.useState('chainEdit', '');
+    /** 片段链执行：当前链 id 与步骤下标（不落盘，重启回到未开始）。 */
+    const [chainRun, setChainRun] = ctx.useState('chainRun', null);
+    /** 链执行时占位符填写值。 */
+    const [chainHolderValues, setChainHolderValues] = ctx.useState('chainHolderValues', {});
+    /** 快照恢复：预览中的快照编号（0 表示没打开）。 */
+    const [snapshotView, setSnapshotView] = ctx.useState('snapshotView', 0);
+    /** Markdown 导出预览文本（空串表示没打开）。 */
+    const [mdPreview, setMdPreview] = ctx.useState('mdPreview', '');
+    /** 二次确认：记住待确认的动作（链 id / snap-N / item-id），空串表示没有。 */
+    const [pendingDelete, setPendingDelete] = ctx.useState('pendingDelete', '');
     // ttl: notice / error auto clear after 5s
     ctx.useEffect('notice-ttl', () => {
         if (!notice && !error)
@@ -174,6 +198,215 @@ function build(ctx) {
         const next = (0, core_1.markUsed)(data, id);
         setData(next);
         (0, storage_1.saveData)(next).catch(() => undefined);
+    }
+    // ===== v1.4.0 处理函数 =====
+    /** 从历史版本恢复（只填回表单，由用户确认后保存，不自动覆盖）。 */
+    function restoreFromHistory(item, historyIndex) {
+        const entry = (item.history || [])[historyIndex];
+        if (!entry)
+            return;
+        // 把历史内容填进编辑表单，让用户确认后再保存
+        setForm({ ...item, content: entry.content });
+        setEditing(item.id);
+        setHistoryFor('');
+        setNotice('已把历史版本填入编辑表单，确认后点「保存」才会生效');
+    }
+    /** 清空某条片段的占位符记忆。 */
+    function clearHolders(item) {
+        if (!data)
+            return;
+        persist((0, core_1.clearHolderValues)(data, item.id), '已清空「' + item.title + '」的占位符记忆');
+    }
+    /** 开始「帮我改」。 */
+    function startRewrite(item) {
+        setRewriteFor(item.id);
+        setRewriteAsk('');
+        setRewriteDraft(null);
+        setError('');
+        setNotice('');
+    }
+    /** 执行「帮我改」：生成结果先进预览，绝不自动覆盖。 */
+    function runRewrite() {
+        if (!data || !rewriteFor || rewriteBusy)
+            return;
+        const target = data.snippets.find(s => s.id === rewriteFor);
+        if (!target)
+            return;
+        const ask = String(rewriteAsk || '').trim();
+        if (!ask) {
+            setError('请先写改写要求，例如「缩短到 100 字」「换成更直接的语气」');
+            return;
+        }
+        setRewriteBusy(true);
+        setError('');
+        const buildUser = (transcript) => (transcript ? '当前对话上下文（仅供参考）：\n' + transcript + '\n\n' : '') +
+            '待改写的提示词：\n' + target.content;
+        const task = rewriteUseCtx
+            ? (0, ai_1.readContext)(data.config.aiContextLimit || 10).then(found => buildUser(found.transcript))
+            : Promise.resolve(buildUser(''));
+        task
+            .then(user => (0, ai_1.callModelAuto)((0, ai_1.buildSystemRewrite)(ask), user, ai_1.AI_FUNCTION_TYPES[0]))
+            .then(result => {
+            if (!result.ok) {
+                const tried = (result.tried || []).join(' → ');
+                setError('改写失败：' + (result.reason || '未知') + (tried ? '（已试：' + tried + '）' : ''));
+                return;
+            }
+            setRewriteDraft({ id: target.id, before: target.content, after: result.text });
+        })
+            .catch((cause) => {
+            setError('改写失败：' + (cause instanceof Error ? cause.message : String(cause)));
+        })
+            .then(() => setRewriteBusy(false));
+    }
+    /** 采用「帮我改」的结果（此时才写库）。 */
+    function acceptRewrite() {
+        if (!data || !rewriteDraft)
+            return;
+        const target = data.snippets.find(s => s.id === rewriteDraft.id);
+        if (!target)
+            return;
+        // 走 upsertSnippet，历史版本会自动记录旧内容
+        const next = (0, core_1.upsertSnippet)(data, { ...target, content: rewriteDraft.after });
+        persist(next, '已采用改写结果（旧内容已进历史版本）');
+        setRewriteDraft(null);
+        setRewriteFor('');
+        setRewriteAsk('');
+    }
+    /** 放弃「帮我改」的结果。 */
+    function discardRewrite() {
+        setRewriteDraft(null);
+        setError('');
+        setNotice('已放弃，原内容未变');
+    }
+    /** 新建一条链。 */
+    function createChain() {
+        if (!data)
+            return;
+        const chain = (0, core_1.emptyChain)();
+        chain.title = '新链 ' + (data.chains.length + 1);
+        persist((0, core_1.upsertChain)(data, chain), '已新建链，接着选步骤');
+        setChainEdit(chain.id);
+    }
+    /** 切换某片段是否在某条链里。 */
+    function toggleChainStep(chain, snippetId) {
+        if (!data)
+            return;
+        const has = chain.stepIds.indexOf(snippetId) >= 0;
+        const stepIds = has
+            ? chain.stepIds.filter(id => id !== snippetId)
+            : chain.stepIds.concat([snippetId]);
+        persist((0, core_1.upsertChain)(data, { ...chain, stepIds }), has ? '已移除步骤' : '已加入步骤');
+    }
+    /** 删除一条链。 */
+    function deleteChain(chain) {
+        if (!data)
+            return;
+        if (pendingDelete !== chain.id) {
+            setPendingDelete(chain.id);
+            setNotice('再点一次「确认删除」才会删掉「' + chain.title + '」');
+            return;
+        }
+        persist((0, core_1.removeChain)(data, chain.id), '已删除链');
+        setPendingDelete('');
+        if (chainEdit === chain.id)
+            setChainEdit('');
+    }
+    /** 开始执行一条链。 */
+    function startChain(chain) {
+        if (!data)
+            return;
+        const { steps } = (0, core_1.chainSteps)(data, chain.id);
+        if (!steps.length) {
+            setError('这条链里没有可用步骤（片段可能都被删了）');
+            return;
+        }
+        setChainRun({ id: chain.id, step: 0 });
+        setChainHolderValues({});
+        setNotice('');
+        setError('');
+    }
+    /** 走链的下一步。 */
+    function nextChainStep() {
+        if (!chainRun || !data)
+            return;
+        const { steps } = (0, core_1.chainSteps)(data, chainRun.id);
+        const index = chainRun.step + 1;
+        if (index >= steps.length) {
+            setChainRun(null);
+            setNotice('链已走完');
+            return;
+        }
+        setChainRun({ id: chainRun.id, step: index });
+        setChainHolderValues({});
+    }
+    /** 执行链当前这一步。 */
+    function runChainStep() {
+        if (!chainRun || !data)
+            return;
+        const { steps } = (0, core_1.chainSteps)(data, chainRun.id);
+        const item = steps[chainRun.step];
+        if (!item) {
+            setError('当前步骤的片段已不存在');
+            return;
+        }
+        const names = (0, core_1.extractPlaceholders)(item.content);
+        const needFill = names.filter(n => (0, core_1.builtinPlaceholder)(n) === null);
+        if (needFill.length) {
+            // 有需要填的占位符：先弹填写区
+            setHolders({ item, names });
+            setHolderValues((0, core_1.holderPrefill)(item));
+            return;
+        }
+        exec(item, (0, core_1.applyPlaceholders)(item.content, (0, core_1.holderPrefill)(item)));
+    }
+    /** 打开 Markdown 导出预览。 */
+    function previewMarkdown() {
+        if (!data)
+            return;
+        setMdPreview((0, core_1.exportMarkdown)(data));
+        setNotice('');
+    }
+    /** 确认保存 Markdown 导出。 */
+    function saveMarkdown() {
+        const text = mdPreview;
+        if (!text)
+            return;
+        // 落到插件数据目录，文件名带时间戳
+        (0, storage_1.resolveDir)()
+            .then(dir => {
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const path = dir + '/bubbles-' + stamp + '.md';
+            return Tools.Files.write(path, text).then(() => path);
+        })
+            .then(path => {
+            setNotice('已导出到：' + path);
+            setMdPreview('');
+        })
+            .catch((cause) => {
+            setError('导出失败：' + (cause instanceof Error ? cause.message : String(cause)));
+        });
+    }
+    /** 从快照恢复（覆盖当前存档）。 */
+    function restoreSnapshot(index) {
+        if (pendingDelete !== 'snap-' + index) {
+            setPendingDelete('snap-' + index);
+            setNotice('再点一次「确认恢复」才会用快照 ' + index + ' 覆盖当前存档');
+            return;
+        }
+        (0, storage_1.readSnapshot)(index)
+            .then(snap => {
+            if (!snap) {
+                setError('快照 ' + index + ' 读不到或已损坏');
+                return;
+            }
+            persist(snap, '已从快照 ' + index + ' 恢复（' + snap.snippets.length + ' 条片段）');
+            setSnapshotView(0);
+            setPendingDelete('');
+        })
+            .catch((cause) => {
+            setError('恢复失败：' + (cause instanceof Error ? cause.message : String(cause)));
+        });
     }
     /**
      * 真正执行一个动作。
@@ -558,6 +791,16 @@ function build(ctx) {
      */
     function pill(item) {
         const accent = item.pinned ? cPrimary : cOnSurface;
+        const showDot = data.config.showCategoryDot !== false && !!String(item.category || '').trim();
+        const dot = showDot
+            ? UI.Box({
+                // v1.4.0 分类色点：只占一个固定 8dp 方块，不改变胶囊高度
+                modifier: ctx.Modifier
+                    .size(8, 8)
+                    .background((0, core_1.categoryColor)(item.category), { type: 'circle' }),
+                content: [],
+            })
+            : null;
         return UI.Surface({
             key: 'pill-' + item.id,
             containerColor: cSurface,
@@ -567,6 +810,8 @@ function build(ctx) {
                 verticalAlignment: 'center',
                 padding: { start: 14, end: 10, top: 9, bottom: 9 },
                 content: [
+                    dot,
+                    showDot ? UI.Spacer({ width: 6 }) : null,
                     UI.Icon({ name: item.icon || 'ChatBubble', size: 18, tint: accent }),
                     UI.Spacer({ width: 8 }),
                     UI.Column({
@@ -586,6 +831,8 @@ function build(ctx) {
         });
     }
     const blocks = [];
+    // v1.4.1：不常用区块统一收在这里，最后追加到页面底部
+    const advanced = [];
     // 标题
     blocks.push(UI.Row({
         fillMaxWidth: true,
@@ -603,8 +850,10 @@ function build(ctx) {
             }),
         ],
     }));
-    // 气泡排
-    const bubbles = (0, core_1.filterSnippets)(data, query, category, data.config);
+    // 气泡排（v1.4.0：搜索改为标题 + 正文 + 拼音首字母）
+    const searched = (0, core_1.searchSnippets)(data.snippets, query, category);
+    const bubbles = (0, core_1.sortSnippets)(searched.items, data.config.keepPinnedFirst, data.config.sortMode);
+    const hits = searched.hits;
     const bubbleChildren = [];
     if (!bubbles.length) {
         bubbleChildren.push(UI.Text({
@@ -614,6 +863,18 @@ function build(ctx) {
     }
     else {
         bubbleChildren.push(UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true, content: bubbles.map(pill) }));
+        // 正文命中：显示上下文片段（前后各 20 字）
+        const contentHits = bubbles.filter(item => hits[item.id] === 'content');
+        if (contentHits.length) {
+            bubbleChildren.push(UI.Text({ text: '正文命中：', style: 'bodySmall', color: cPrimary }));
+            for (const item of contentHits.slice(0, 5)) {
+                bubbleChildren.push(UI.Text({
+                    text: '· ' + item.title + '：' + (0, core_1.contentExcerpt)(item.content, query),
+                    style: 'bodySmall',
+                    color: cDim,
+                }));
+            }
+        }
     }
     bubbleChildren.push(UI.Text({
         text: '共 ' + bubbles.length + ' / ' + data.snippets.length + ' 条气泡' +
@@ -677,12 +938,13 @@ function build(ctx) {
             style: 'bodySmall',
             color: cDim,
         }),
-        // 气泡条显示条数：1.2.1 之前 composerLimit 完全没有 UI 入口
+        // 气泡条显示条数：标签、按钮、说明各占独立行，不再塞进同一个 FlowRow
+        UI.Text({ text: '气泡条显示条数', style: 'bodyMedium' }),
         UI.FlowRow({
             spacing: 8,
             runSpacing: 8,
             fillMaxWidth: true,
-            content: [].concat([UI.Text({ text: '气泡条显示条数', style: 'bodyMedium' })], core_1.COMPOSER_LIMITS.map(value => value === (data.config.composerLimit || 8)
+            content: core_1.COMPOSER_LIMITS.map(value => value === (data.config.composerLimit || 8)
                 ? UI.Button({
                     text: String(value),
                     modifier: tap,
@@ -692,21 +954,20 @@ function build(ctx) {
                     content: UI.Text({ text: String(value) }),
                     modifier: tap,
                     onClick: () => persist((0, core_1.updateConfig)(data, { composerLimit: value }), '气泡条显示 ' + value + ' 条'),
-                })), [
-                UI.Text({
-                    text: '当前 ' + (data.config.composerLimit || 8) + '，超出部分在气泡条上横向滑动查看',
-                    style: 'bodySmall',
-                    color: cDim,
-                }),
-            ]),
+                })),
         }),
-        // 排序方式：可与置顶优先叠加
+        UI.Text({
+            text: '当前 ' + (data.config.composerLimit || 8) + '，超出部分在气泡条上横向滑动查看',
+            style: 'bodySmall',
+            color: cDim,
+        }),
+        // 排序方式：标签、按钮、说明各占独立行
+        UI.Text({ text: '气泡条排序', style: 'bodyMedium' }),
         UI.FlowRow({
             spacing: 8,
             runSpacing: 8,
             fillMaxWidth: true,
             content: [
-                UI.Text({ text: '气泡条排序', style: 'bodyMedium' }),
                 data.config.sortMode === 'recent'
                     ? UI.Button({
                         text: '最近使用',
@@ -729,12 +990,12 @@ function build(ctx) {
                         modifier: tap,
                         onClick: () => persist((0, core_1.updateConfig)(data, { sortMode: 'manual' }), '按手工顺序排序'),
                     }),
-                UI.Text({
-                    text: '「最近使用」按点过的先后排，可与置顶优先叠加',
-                    style: 'bodySmall',
-                    color: cDim,
-                }),
             ],
+        }),
+        UI.Text({
+            text: '「最近使用」按点过的先后排，可与置顶优先叠加',
+            style: 'bodySmall',
+            color: cDim,
         }),
         UI.Row({
             spacing: 10,
@@ -903,8 +1164,8 @@ function build(ctx) {
         : UI.OutlinedButton({ content: UI.Text({ text: name }), onClick: () => setCategory(name) }));
     blocks.push(section('搜索过滤', [
         UI.TextField({
-            label: '搜索标题 / 分类 / 内容',
-            placeholder: '输入关键字，气泡会实时筛',
+            label: '搜标题 / 正文 / 拼音首字母',
+            placeholder: '输入关键字，气泡会实时筛（jjd 可匹配「交接文档」）',
             value: query,
             onValueChange: setQuery,
             singleLine: true,
@@ -981,6 +1242,19 @@ function build(ctx) {
                 content: [
                     UI.Button({ text: '保存', onClick: submitForm }),
                     UI.TextButton({ text: '取消', onClick: cancelEdit }),
+                    // v1.4.0：清空这条片段的占位符记忆
+                    UI.TextButton({
+                        text: '清空占位符记忆',
+                        modifier: tap,
+                        onClick: () => {
+                            const target = data.snippets.find(s => s.id === form.id);
+                            if (!target) {
+                                setNotice('新片段还没有保存，没有记忆可清');
+                                return;
+                            }
+                            clearHolders(target);
+                        },
+                    }),
                 ],
             }),
         ]));
@@ -1055,14 +1329,353 @@ function build(ctx) {
                             content: [
                                 UI.TextButton({ text: '用一下', modifier: tap, onClick: () => fire(item) }),
                                 UI.TextButton({ text: '编辑', modifier: tap, onClick: () => startEdit(item) }),
+                                UI.TextButton({ text: '帮我改', modifier: tap, onClick: () => startRewrite(item) }),
+                                UI.TextButton({
+                                    text: '历史' + (item.history && item.history.length ? ' ' + item.history.length : ''),
+                                    modifier: tap,
+                                    onClick: () => setHistoryFor(historyFor === item.id ? '' : item.id),
+                                }),
                                 UI.TextButton({ text: '删除', modifier: tap, onClick: () => deleteItem(item) }),
                             ],
                         }),
+                        // 历史版本面板（v1.4.0）：点一条填回编辑表单，不自动覆盖
+                        historyFor === item.id
+                            ? UI.Column({
+                                spacing: 6,
+                                content: (item.history && item.history.length
+                                    ? item.history.map((entry, index) => UI.Row({
+                                        spacing: 8,
+                                        verticalAlignment: 'center',
+                                        content: [
+                                            UI.Text({
+                                                text: '#' + (index + 1) + '  ' +
+                                                    (entry.savedAt ? new Date(entry.savedAt).toLocaleString() : '时间未知') +
+                                                    '  ' + entry.content.length + ' 字',
+                                                style: 'bodySmall',
+                                                color: cDim,
+                                            }),
+                                            UI.TextButton({
+                                                text: '恢复此版本',
+                                                modifier: tap,
+                                                onClick: () => restoreFromHistory(item, index),
+                                            }),
+                                        ],
+                                    }))
+                                    : [UI.Text({ text: '还没有历史版本（编辑保存过才会有）', style: 'bodySmall', color: cDim })]),
+                            })
+                            : null,
                     ],
                 }),
             }));
         });
     }
+    // ===== v1.4.0 新区块 =====
+    // 「帮我改」面板
+    if (rewriteFor) {
+        const target = data.snippets.find(s => s.id === rewriteFor);
+        const rewriteChildren = [];
+        if (target) {
+            rewriteChildren.push(UI.Text({ text: '目标片段：' + target.title, style: 'bodyMedium', color: cPrimary }));
+            rewriteChildren.push(UI.Text({
+                text: '原文（' + target.content.length + ' 字）：' + String(target.content).slice(0, 80).replace(/\n/g, ' '),
+                style: 'bodySmall',
+                color: cDim,
+            }));
+            rewriteChildren.push(UI.TextField({
+                value: rewriteAsk,
+                onValueChange: (v) => setRewriteAsk(v),
+                placeholder: '改写要求，例如：缩短到 100 字 / 换成更直接的语气 / 加上输出格式要求',
+            }));
+            rewriteChildren.push(UI.Row({
+                spacing: 8,
+                verticalAlignment: 'center',
+                content: [
+                    UI.Checkbox({
+                        checked: rewriteUseCtx,
+                        onCheckedChange: (v) => setRewriteUseCtx(v),
+                    }),
+                    UI.Text({ text: '带上当前对话最近 N 条作参考', style: 'bodySmall', color: cOnSurface }),
+                ],
+            }));
+            rewriteChildren.push(UI.FlowRow({
+                spacing: 8,
+                runSpacing: 8,
+                fillMaxWidth: true,
+                content: [
+                    UI.Button({
+                        text: rewriteBusy ? '改写中…' : '开始改写',
+                        modifier: tap,
+                        onClick: rewriteBusy ? () => undefined : runRewrite,
+                    }),
+                    UI.Button({
+                        text: '关闭',
+                        modifier: tap,
+                        onClick: () => {
+                            setRewriteFor('');
+                            setRewriteDraft(null);
+                        },
+                    }),
+                ],
+            }));
+            if (rewriteDraft) {
+                rewriteChildren.push(UI.Text({ text: '—— 改写结果（确认后才入库）——', style: 'bodySmall', color: cPrimary }));
+                rewriteChildren.push(UI.ScrollArea({
+                    axis: 'vertical',
+                    height: 160,
+                    content: UI.Text({ text: rewriteDraft.after, style: 'bodySmall', color: cOnSurface }),
+                }));
+                rewriteChildren.push(UI.FlowRow({
+                    spacing: 8,
+                    runSpacing: 8,
+                    fillMaxWidth: true,
+                    content: [
+                        UI.Button({ text: '采用', modifier: tap, onClick: acceptRewrite }),
+                        UI.Button({ text: '放弃', modifier: tap, onClick: discardRewrite }),
+                    ],
+                }));
+            }
+            rewriteChildren.push(UI.Text({
+                text: '改写会联网：需求与片段正文会经 Operit 发送给你已配置的模型。',
+                style: 'bodySmall',
+                color: cDim,
+            }));
+        }
+        blocks.push(section('帮我改', rewriteChildren));
+    }
+    // 片段链
+    const chainChildren = [];
+    if (chainRun) {
+        const chain = data.chains.find(c => c.id === chainRun.id);
+        const { steps, missing } = (0, core_1.chainSteps)(data, chainRun.id);
+        const current = steps[chainRun.step];
+        if (chain) {
+            chainChildren.push(UI.Text({
+                text: '正在走「' + chain.title + '」 第 ' + (chainRun.step + 1) + '/' + steps.length + ' 步',
+                style: 'bodyMedium',
+                color: cPrimary,
+            }));
+            if (missing.length) {
+                chainChildren.push(UI.Text({
+                    text: '⚠ 有 ' + missing.length + ' 个步骤的片段已被删除，已自动跳过',
+                    style: 'bodySmall',
+                    color: cError,
+                }));
+            }
+            if (current) {
+                chainChildren.push(UI.Text({ text: '当前步骤：' + current.title, style: 'bodySmall', color: cOnSurface }));
+                chainChildren.push(UI.ScrollArea({
+                    axis: 'vertical',
+                    height: 120,
+                    content: UI.Text({ text: current.content, style: 'bodySmall', color: cDim }),
+                }));
+            }
+            chainChildren.push(UI.FlowRow({
+                spacing: 8,
+                runSpacing: 8,
+                fillMaxWidth: true,
+                content: [
+                    UI.Button({ text: '执行这一步', modifier: tap, onClick: runChainStep }),
+                    UI.Button({ text: '下一步', modifier: tap, onClick: nextChainStep }),
+                    UI.Button({
+                        text: '结束',
+                        modifier: tap,
+                        onClick: () => {
+                            setChainRun(null);
+                            setNotice('已结束链');
+                        },
+                    }),
+                ],
+            }));
+        }
+        void chainHolderValues;
+    }
+    else {
+        chainChildren.push(UI.FlowRow({
+            spacing: 8,
+            runSpacing: 8,
+            fillMaxWidth: true,
+            content: [UI.Button({ text: '新建链', modifier: tap, onClick: createChain })],
+        }));
+        if (!data.chains.length) {
+            chainChildren.push(UI.Text({ text: '还没有链。把几条片段串起来，点一下分步走。', style: 'bodySmall', color: cDim }));
+        }
+        for (const chain of data.chains) {
+            const { steps, missing } = (0, core_1.chainSteps)(data, chain.id);
+            chainChildren.push(UI.Column({
+                spacing: 6,
+                content: [
+                    UI.Row({
+                        spacing: 8,
+                        verticalAlignment: 'center',
+                        content: [
+                            UI.Text({ text: chain.title + '（' + steps.length + ' 步）', style: 'bodyMedium', color: cOnSurface }),
+                            missing.length
+                                ? UI.Text({ text: '⚠ ' + missing.length + ' 步已失效', style: 'bodySmall', color: cError })
+                                : UI.Text({ text: '', style: 'bodySmall', color: cDim }),
+                        ],
+                    }),
+                    UI.FlowRow({
+                        spacing: 8,
+                        runSpacing: 8,
+                        fillMaxWidth: true,
+                        content: [
+                            UI.TextButton({ text: '开始', modifier: tap, onClick: () => startChain(chain) }),
+                            UI.TextButton({
+                                text: chainEdit === chain.id ? '收起步骤' : '选步骤',
+                                modifier: tap,
+                                onClick: () => setChainEdit(chainEdit === chain.id ? '' : chain.id),
+                            }),
+                            UI.TextButton({
+                                text: pendingDelete === chain.id ? '确认删除' : '删除',
+                                modifier: tap,
+                                onClick: () => deleteChain(chain),
+                            }),
+                        ],
+                    }),
+                    chainEdit === chain.id
+                        ? UI.Column({
+                            spacing: 4,
+                            content: data.snippets.map(item => UI.Row({
+                                spacing: 8,
+                                verticalAlignment: 'center',
+                                content: [
+                                    UI.Checkbox({
+                                        checked: chain.stepIds.indexOf(item.id) >= 0,
+                                        onCheckedChange: () => toggleChainStep(chain, item.id),
+                                    }),
+                                    UI.Text({
+                                        text: '第 ' + (chain.stepIds.indexOf(item.id) >= 0 ? chain.stepIds.indexOf(item.id) + 1 : '-') +
+                                            ' 步 · ' + item.title,
+                                        style: 'bodySmall',
+                                        color: cOnSurface,
+                                    }),
+                                ],
+                            })),
+                        })
+                        : null,
+                ],
+            }));
+        }
+    }
+    advanced.push(section('片段链（分步工作流）', chainChildren));
+    // 使用统计与清理建议
+    const report = (0, core_1.usageReport)(data);
+    const statChildren = [
+        UI.Text({
+            text: '共 ' + report.total + ' 条片段 ｜ ' + report.categories + ' 个分类 ｜ 累计点击 ' + report.totalUses + ' 次',
+            style: 'bodySmall',
+            color: cPrimary,
+        }),
+        UI.Text({ text: '从未用过（建议删）：' + report.neverUsed.length + ' 条', style: 'bodySmall', color: cOnSurface }),
+        ...report.neverUsed.slice(0, 5).map(item => UI.Row({
+            spacing: 8,
+            verticalAlignment: 'center',
+            content: [
+                UI.Text({ text: '· ' + item.title, style: 'bodySmall', color: cDim }),
+                UI.TextButton({
+                    text: pendingDelete === item.id ? '确认删除' : '删除',
+                    modifier: tap,
+                    onClick: () => {
+                        if (pendingDelete !== item.id) {
+                            setPendingDelete(item.id);
+                            setNotice('再点一次「确认删除」才会删掉「' + item.title + '」');
+                            return;
+                        }
+                        setPendingDelete('');
+                        deleteItem(item);
+                    },
+                }),
+            ],
+        })),
+        UI.Text({ text: '超过 30 天没用（建议归档）：' + report.stale.length + ' 条', style: 'bodySmall', color: cOnSurface }),
+        ...report.stale.slice(0, 5).map(item => UI.Text({ text: '· ' + item.title + '（上次 ' + new Date(item.lastUsedAt).toLocaleDateString() + '）', style: 'bodySmall', color: cDim })),
+        UI.Text({ text: '高频使用（建议置顶）：' + report.frequent.length + ' 条', style: 'bodySmall', color: cOnSurface }),
+        ...report.frequent.map(item => UI.Row({
+            spacing: 8,
+            verticalAlignment: 'center',
+            content: [
+                UI.Text({ text: '· ' + item.title + '（' + item.usedCount + ' 次）', style: 'bodySmall', color: cDim }),
+                item.pinned
+                    ? UI.Text({ text: '已置顶', style: 'bodySmall', color: cPrimary })
+                    : UI.TextButton({ text: '置顶', modifier: tap, onClick: () => togglePin(item) }),
+            ],
+        })),
+        UI.Text({ text: '统计纯本地计算，不发任何请求。', style: 'bodySmall', color: cDim }),
+    ];
+    advanced.push(section('使用统计', statChildren));
+    // 快照备份
+    const snapChildren = [
+        UI.Text({ text: '每次保存前会自动留一份快照，最多 5 份（data.json.1 最新）。', style: 'bodySmall', color: cDim }),
+    ];
+    if (snapshotView > 0) {
+        snapChildren.push(UI.TextButton({
+            text: pendingDelete === 'snap-' + snapshotView ? '确认恢复' : '用快照 ' + snapshotView + ' 覆盖当前存档',
+            modifier: tap,
+            onClick: () => restoreSnapshot(snapshotView),
+        }));
+        snapChildren.push(UI.TextButton({ text: '取消', modifier: tap, onClick: () => setSnapshotView(0) }));
+    }
+    else {
+        snapChildren.push(UI.Button({
+            text: '查看可用快照',
+            modifier: tap,
+            onClick: () => {
+                (0, storage_1.listSnapshots)()
+                    .then(rows => {
+                    setSnapshotView(rows.length ? 1 : -1);
+                    setNotice(rows.length ? '找到 ' + rows.length + ' 份快照' : '还没有快照');
+                })
+                    .catch((cause) => {
+                    setError('读取快照失败：' + (cause instanceof Error ? cause.message : String(cause)));
+                });
+            },
+        }));
+        snapChildren.push(UI.TextButton({
+            text: pendingDelete === 'snap-1' ? '确认恢复快照 1' : '恢复最新快照 1',
+            modifier: tap,
+            onClick: () => restoreSnapshot(1),
+        }));
+    }
+    advanced.push(section('快照备份', snapChildren));
+    // Markdown 导出
+    const mdChildren = [];
+    if (mdPreview) {
+        mdChildren.push(UI.Text({ text: '预览（' + mdPreview.length + ' 字符）', style: 'bodySmall', color: cPrimary }));
+        mdChildren.push(UI.ScrollArea({
+            axis: 'vertical',
+            height: 200,
+            content: UI.Text({ text: mdPreview, style: 'bodySmall', color: cOnSurface }),
+        }));
+        mdChildren.push(UI.FlowRow({
+            spacing: 8,
+            runSpacing: 8,
+            fillMaxWidth: true,
+            content: [
+                UI.Button({ text: '确认导出', modifier: tap, onClick: saveMarkdown }),
+                UI.Button({ text: '取消', modifier: tap, onClick: () => setMdPreview('') }),
+            ],
+        }));
+    }
+    else {
+        mdChildren.push(UI.Button({ text: '导出 Markdown 清单', modifier: tap, onClick: previewMarkdown }));
+        mdChildren.push(UI.Text({ text: '按分类分组，人能直接读的版本。导出前会先给你预览。', style: 'bodySmall', color: cDim }));
+    }
+    advanced.push(section('导出 Markdown', mdChildren));
+    // 分类色点开关
+    advanced.push(section('分类色点', [
+        UI.Row({
+            spacing: 10,
+            verticalAlignment: 'center',
+            content: [
+                UI.Switch({
+                    checked: data.config.showCategoryDot !== false,
+                    onCheckedChange: (value) => persist((0, core_1.updateConfig)(data, { showCategoryDot: value }), value ? '已显示分类色点' : '已隐藏分类色点'),
+                }),
+                UI.Text({ text: '在气泡左侧显示分类色点', style: 'bodySmall', color: cOnSurface }),
+            ],
+        }),
+        UI.Text({ text: '色点不改变气泡高度与尺寸。', style: 'bodySmall', color: cDim }),
+    ]));
     blocks.push(section('管理片段', listChildren));
     // 导入导出
     blocks.push(section('导入导出', [
@@ -1086,6 +1699,9 @@ function build(ctx) {
             ],
         }),
     ]));
+    // 不常用区块统一放到底部
+    for (const item of advanced)
+        blocks.push(item);
     blocks.push(UI.Text({
         text: '数据存在插件空间目录下的 prompt_bubbles/data.json；呈现方式重启后保持。',
         style: 'bodySmall',
