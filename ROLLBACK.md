@@ -1,60 +1,60 @@
-# 回滚说明（v1.4.0 → v1.4.1）
+# 回滚说明（v1.4.0 → v1.4.2）
 
-备份时间标签：`20261207-1643`
+备份时间标签：`20261208-0639`
 
-## 四份备份完整路径
+## 三处备份（完整路径）
 
-| # | 内容 | 完整路径 |
+| # | 内容 | 备份路径 |
 | --- | --- | --- |
-| 1 | 源码仓库整目录 | `/sdcard/Download/BlueFishApps/prompt_bubbles-repo.bak-1.4.1-20261207-1643` |
-| 2 | 安装缓存目录 | `/sdcard/operit2/identities/identity-1796361732975-02abbcd1/cache/toolpkg/com.bluefish.prompt_bubbles-d72507db.bak-1.4.1-20261207-1643` |
-| 3 | 用户数据 | `/sdcard/operit2/identities/identity-1796361732975-02abbcd1/plugin_data/space/com.bluefish.prompt_bubbles/prompt_bubbles/data.json.bak-1.4.1` |
-| 4 | 本文件 | `/sdcard/Download/BlueFishApps/prompt_bubbles-repo/ROLLBACK.md` |
+| 1 | 源码仓库 | `/sdcard/Download/BlueFishApps/prompt_bubbles-repo.bak-1.4.2-20261208-0639` |
+| 2 | 安装缓存 | `/sdcard/operit2/identities/identity-1796361732975-02abbcd1/cache/toolpkg/com.bluefish.prompt_bubbles-d72507db.bak-1.4.2-20261208-0639` |
+| 3 | 插件数据 | `/sdcard/operit2/identities/identity-1796361732975-02abbcd1/plugin_data/space/com.bluefish.prompt_bubbles/prompt_bubbles/data.json.bak-1.4.2-20261208-0639` |
 
-v1.4.0 的成品安装包也在：`/sdcard/Download/BlueFishApps/com.bluefish.prompt_bubbles-1.4.0.toolpkg`
+## 数据格式兼容
+
+1.4.2 **没有改动任何数据结构**，`data.json` 字段与 1.4.0 完全一致。
+正常回退不需要还原 `data.json`——旧包能直接读新存档。
 
 ## 回滚步骤
 
-### 第一步：还原源码
+### 一、只回退外观 / 逻辑（保留现有数据）
 
 ```bash
-cd /sdcard/Download/BlueFishApps
-rm -rf prompt_bubbles-repo
-mv prompt_bubbles-repo.bak-1.4.1-20261207-1643 prompt_bubbles-repo
+# 1) 还原源码
+rm -rf /sdcard/Download/BlueFishApps/prompt_bubbles-repo
+cp -r /sdcard/Download/BlueFishApps/prompt_bubbles-repo.bak-1.4.2-20261208-0639 \
+      /sdcard/Download/BlueFishApps/prompt_bubbles-repo
+
+# 2) 重装旧包（用 1.4.0 的交付包覆盖安装）
+#    /sdcard/Download/BlueFishApps/com.bluefish.prompt_bubbles-1.4.0.toolpkg
 ```
 
-### 第二步：还原安装缓存
+或者直接用 `plugin import` 装回 `com.bluefish.prompt_bubbles-1.4.0.toolpkg`。
 
-```bash
-C=/sdcard/operit2/identities/identity-1796361732975-02abbcd1/cache/toolpkg/com.bluefish.prompt_bubbles-d72507db
-rm -rf "$C"
-mv "$C.bak-1.4.1-20261207-1643" "$C"
-```
-
-然后**重启 Operit**。
-
-### 第三步：还原数据
+### 二、连数据一起回退（谨慎）
 
 ```bash
 D=/sdcard/operit2/identities/identity-1796361732975-02abbcd1/plugin_data/space/com.bluefish.prompt_bubbles/prompt_bubbles
-cp "$D/data.json.bak-1.4.1" "$D/data.json"
+cp "$D/data.json.bak-1.4.2-20261208-0639" "$D/data.json"
 ```
 
-### 第四步（可选）：重装 1.4.0 安装包
+注意：这样做会丢掉 1.4.2 期间新增 / 修改的片段。
 
-若安装缓存还原后仍异常，直接重装旧包：
+### 三、连安装缓存一起回退（怀疑包损坏时）
 
+```bash
+C=/sdcard/operit2/identities/identity-1796361732975-02abbcd1/cache/toolpkg
+rm -rf $C/com.bluefish.prompt_bubbles-d72507db
+cp -r $C/com.bluefish.prompt_bubbles-d72507db.bak-1.4.2-20261208-0639 \
+      $C/com.bluefish.prompt_bubbles-d72507db
 ```
-插件管理 → 导入包 → 选 /sdcard/Download/BlueFishApps/com.bluefish.prompt_bubbles-1.4.0.toolpkg
-```
 
-## 回滚后确认
+## 1.4.2 改了什么（回滚前先确认要放弃哪些）
 
-敲 `/bubbles selftest`，确认 **26/26 全 PASS**（这是 v1.4.0 的基线自检数）。
+1. 编辑改为整页视图（点「编辑」后表单立刻在眼前）
+2. 提示条改为不参与布局的浮层（不再推动页面内容）
+3. 各区块加稳定 key（搜索 / 切分类 / 保存时滚动位置不丢）
+4. 草稿轮询在编辑期间跳过、消费后立刻停表
+5. 编辑视图的未保存改动二次确认
 
-## 备注
-
-- 1.2.1 与 1.3.1 的旧数据备份仍在同目录，未被覆盖：`data.json.bak-1.2.1`、`data.json.bak-1.3.1`。
-- 1.4.0 的快照轮转文件 `data.json.1` ~ `data.json.4` 保留，可作为额外兜底。
-- 若只是数据被写坏、代码没问题，只做「第三步」即可。
-- 若只是安装包坏了、源码没问题，只做「第四步」重装 1.4.0 即可。
+只回退第 2、3 项的话，其余改动可以保留——它们互相独立。

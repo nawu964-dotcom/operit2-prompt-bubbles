@@ -43,6 +43,9 @@
 - **帮我改**（v1.4.0）：对单条片段写要求做定向改写，结果先预览、点「采用」才入库。
 - **片段链**（v1.4.0）：几条片段串成链，点一下分步走，某步片段被删会自动跳过并提示。
 - **使用统计**（v1.4.0）：本地统计，给出「建议删 / 建议归档 / 建议置顶」三组。
+- **编辑改整页视图**（v1.4.2）：点「编辑」或「添加一条片段」后整页切到编辑视图，表单直接出现在眼前，不用手动上滑；
+  有未保存改动时点返回会二次确认。
+- **设置页不再跳动**（v1.4.2）：提示改为不参与布局的浮层，各区块挂稳定 key，搜索 / 切分类 / 保存时滚动位置不丢。
 - **快照备份**（v1.4.0）：每次保存前自动留一份，最多 5 份，可预览后恢复。
 - **搜索增强**（v1.4.0）：标题 + 正文 + 拼音首字母，正文命中显示上下文。
 - **分类色点**（v1.4.0）：气泡左侧按分类带色点，不影响气泡高度。
@@ -54,7 +57,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.4.0/com.bluefish.prompt_bubbles-1.4.0.toolpkg) 下载 `com.bluefish.prompt_bubbles-1.4.0.toolpkg`。
+1. 从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.4.2/com.bluefish.prompt_bubbles-1.4.2.toolpkg) 下载 `com.bluefish.prompt_bubbles-1.4.2.toolpkg`。
 2. Operit → 插件管理 → 导入包 → 选择该文件。
 3. 启用后侧边栏与工具箱会出现「提示词气泡」入口（没出现就重启一次 Operit）。
 

@@ -160,6 +160,17 @@ function build(ctx: ComposeContext): unknown {
   /** 二次确认：记住待确认的动作（链 id / snap-N / item-id），空串表示没有。 */
   const [pendingDelete, setPendingDelete] = ctx.useState<string>('pendingDelete', '');
 
+  // ===== v1.4.2 新增状态 =====
+  /** 编辑视图退出确认：'exit' 表示正在问「要不要丢弃改动」。 */
+  const [pendingExit, setPendingExit] = ctx.useState<string>('pendingExit', '');
+  /** 进入编辑时的表单快照（JSON），用来判断有没有未保存改动。 */
+  const formBase = ctx.useRef<string>('formBase', '');
+  /** editing 的最新值：draft-poll 的 effect 闭包 deps 是空数组，
+   * 直接读 editing 会永远拿到初始值，所以用 ref 转一道。 */
+  const editingRef = ctx.useRef<string>('editingRef', '');
+  // 每次渲染同步一次，供闭包内的定时器读取
+  editingRef.current = editing;
+
 
   // ttl: notice / error auto clear after 5s
   ctx.useEffect(
@@ -201,25 +212,36 @@ function build(ctx: ComposeContext): unknown {
       // 防护：只应用一次。不然万一清空草稿失败，
       // 轮询会每 1.5 秒重置一次表单，把用户的编辑冲掉。
       let consumed = false;
+      let timer = 0;
+      /** 真正停掉定时器（v1.4.2：消费成功或进入编辑视图后不再空转）。 */
+      const halt = (): void => {
+        stopped = true;
+        if (timer) clearInterval(timer);
+        timer = 0;
+      };
       const tick = (): void => {
         if (stopped || consumed) return;
+        // v1.4.2：正在编辑就跳过这一轮，不取草稿（否则会把用户手改的内容冲掉）。
+        // 注意只跳过、不停表——用户退出编辑视图后还能正常取到新草稿。
+        if (editingRef.current) return;
         takeDraft()
           .then(draft => {
+            if (stopped || consumed) return;
             if (!draft) return;
             consumed = true;
+            halt();
             const blank = emptySnippet();
-            setForm({ ...blank, title: draft.title, content: draft.content });
+            const filled = { ...blank, title: draft.title, content: draft.content };
+            formBase.current = JSON.stringify(filled);
+            setForm(filled);
             setEditing('new');
             setNotice('AI 已生成，改完再保存');
           })
           .catch(() => undefined);
       };
       tick();
-      const timer = setInterval(tick, 1500);
-      return () => {
-        stopped = true;
-        clearInterval(timer);
-      };
+      timer = setInterval(tick, 1500) as unknown as number;
+      return () => halt();
     },
     []
   );
@@ -267,8 +289,11 @@ function build(ctx: ComposeContext): unknown {
     const entry = (item.history || [])[historyIndex];
     if (!entry) return;
     // 把历史内容填进编辑表单，让用户确认后再保存
-    setForm({ ...item, content: entry.content });
+    const filled = { ...item, content: entry.content };
+    formBase.current = JSON.stringify(filled);
+    setForm(filled);
     setEditing(item.id);
+    setPendingExit('');
     setHistoryFor('');
     setNotice('已把历史版本填入编辑表单，确认后点「保存」才会生效');
   }
@@ -676,9 +701,11 @@ function build(ctx: ComposeContext): unknown {
 
   /** 新建片段。 */
   function startCreate(): void {
-
+    const blank = emptySnippet();
+    formBase.current = JSON.stringify(blank);
+    setForm(blank);
     setEditing('new');
-    setForm(emptySnippet());
+    setPendingExit('');
     setError('');
     setNotice('');
   }
@@ -688,16 +715,49 @@ function build(ctx: ComposeContext): unknown {
    * @param item 片段
    */
   function startEdit(item: Snippet): void {
+    const filled = { ...item };
+    formBase.current = JSON.stringify(filled);
+    setForm(filled);
     setEditing(item.id);
-    setForm({ ...item });
+    setPendingExit('');
     setError('');
     setNotice('');
   }
 
-  /** 取消编辑。 */
-  function cancelEdit(): void {
+  /** 表单是否有未保存改动。 */
+  function formDirty(): boolean {
+    if (!editing) return false;
+    try {
+      return JSON.stringify(form) !== formBase.current;
+    } catch {
+      return true;
+    }
+  }
+
+  /** 真正退出编辑视图（丢弃改动）。 */
+  function discardEdit(): void {
     setEditing('');
     setForm(emptySnippet());
+    setPendingExit('');
+  }
+
+  /** 取消编辑：有改动先二次确认，没改动直接退。 */
+  function cancelEdit(): void {
+    if (formDirty()) {
+      setPendingExit('exit');
+      return;
+    }
+    discardEdit();
+  }
+
+  /** 二次确认里的「丢弃并返回」。 */
+  function confirmExit(): void {
+    discardEdit();
+  }
+
+  /** 二次确认里的「继续编辑」。 */
+  function stayEdit(): void {
+    setPendingExit('');
   }
 
   /** 提交表单。 */
@@ -708,7 +768,8 @@ function build(ctx: ComposeContext): unknown {
       return;
     }
     persist(upsertSnippet(data, form), '已保存：' + title);
-    cancelEdit();
+    // 已保存，表单内容就是最新的，直接退出不弹「有改动」确认
+    discardEdit();
   }
 
   /**
@@ -717,7 +778,7 @@ function build(ctx: ComposeContext): unknown {
    */
   function deleteItem(item: Snippet): void {
     persist(removeSnippet(data, item.id), '已删除：' + item.title);
-    if (editing === item.id) cancelEdit();
+    if (editing === item.id) discardEdit();
   }
 
   /**
@@ -846,9 +907,11 @@ function build(ctx: ComposeContext): unknown {
    * 生成一个分区卡片。
    * @param title 标题
    * @param children 子节点
+   * @param key 稳定标识（v1.4.2：重渲染时宿主复用同一节点，避免位置漂移）
    */
-  function section(title: string, children: unknown[]): unknown {
+  function section(title: string, children: unknown[], key?: string): unknown {
     return UI.Card({
+      key: key ? 'sec-' + key : undefined,
       fillMaxWidth: true,
       content: UI.Column({
         fillMaxWidth: true,
@@ -856,6 +919,193 @@ function build(ctx: ComposeContext): unknown {
         spacing: 10,
         content: [UI.Text({ text: title, style: 'titleMedium' })].concat(children),
       }),
+    });
+  }
+
+  /**
+   * 一条不参与布局的提示胶囊。
+   * @param text 文字
+   * @param bg 底色
+   */
+  function noticePill(text: string, bg: string): unknown {
+    return UI.Surface({
+      containerColor: bg,
+      shape: { type: 'pill' },
+      content: UI.Row({
+        verticalAlignment: 'center',
+        padding: { start: 14, end: 14, top: 7, bottom: 7 },
+        content: [
+          UI.Text({
+            text,
+            style: 'labelMedium',
+            color: '#FFFFFF',
+            maxLines: 3,
+          }),
+        ],
+      }),
+    });
+  }
+
+  /**
+   * 提示浮层（v1.4.2）：align + offset + zIndex，只做视觉平移，
+   * 出现与消失都不改变页面内容高度，页面不会因此上下跳。
+   */
+  function noticeLayer(): unknown {
+    if (!notice && !error) return null;
+    const rows: unknown[] = [];
+    if (notice) rows.push(noticePill(notice, cPrimary));
+    if (error) rows.push(noticePill(error, cError));
+    return UI.Box({
+      modifier: ctx.Modifier.align('bottomStart').offset(0, -20).zIndex(20),
+      content: [UI.Column({ spacing: 6, content: rows })],
+    });
+  }
+
+  /**
+   * 编辑视图（v1.4.2 A 档）：整页只渲染顶部操作栏 + 表单，
+   * ScrollArea 从顶部开始，表单天然就在视口里，不需要滚动定位。
+   */
+  function buildEditorView(): unknown {
+    const actionChips = ACTIONS.map(act =>
+      act.id === form.action
+        ? UI.Button({ text: act.label, modifier: tap, onClick: () => setForm({ ...form, action: act.id }) })
+        : UI.OutlinedButton({
+            content: UI.Text({ text: act.label }),
+            modifier: tap,
+            onClick: () => setForm({ ...form, action: act.id }),
+          })
+    );
+    const iconChips = ICON_CHOICES.map(choice => {
+      const active = choice.icon === (form.icon || 'ChatBubble');
+      const onPick = () => setForm({ ...form, icon: choice.icon });
+      // 按钮上只显示中文名，图标靠 Icon 组件画；不把 ChatBubble 这类技术名露给用户
+      const inner = UI.Row({
+        spacing: 4,
+        verticalAlignment: 'center',
+        content: [
+          UI.Icon({ name: choice.icon, size: 16, tint: active ? '#FFFFFF' : cOnSurface }),
+          UI.Text({ text: choice.label, style: 'labelMedium', color: active ? '#FFFFFF' : cOnSurface }),
+        ],
+      });
+      return active
+        ? UI.Button({ content: inner, modifier: tap, onClick: onPick })
+        : UI.OutlinedButton({ content: inner, modifier: tap, onClick: onPick });
+    });
+
+    const head: unknown[] = [
+      UI.Row({
+        fillMaxWidth: true,
+        verticalAlignment: 'center',
+        content: [
+          UI.IconButton({
+            icon: 'ArrowBack',
+            modifier: ctx.Modifier.defaultMinSize(TAP_MIN, TAP_MIN),
+            onClick: cancelEdit,
+          }),
+          UI.Spacer({ width: 6 }),
+          UI.Box({
+            weight: 1,
+            content: [
+              UI.Text({
+                text: editing === 'new' ? '新增片段' : '编辑片段',
+                style: 'titleMedium',
+              }),
+            ],
+          }),
+          UI.Button({ text: '保存', modifier: tap, onClick: submitForm }),
+          UI.Spacer({ width: 6 }),
+          UI.TextButton({ text: '取消', modifier: tap, onClick: cancelEdit }),
+        ],
+      }),
+    ];
+
+    // 未保存改动的二次确认
+    if (pendingExit === 'exit') {
+      head.push(
+        UI.Surface({
+          containerColor: cSurface,
+          shape: { type: 'pill' },
+          content: UI.Column({
+            padding: 14,
+            spacing: 10,
+            content: [
+              UI.Text({ text: '表单里还有没保存的改动，返回就丢了。', style: 'bodyMedium', color: cOnSurface }),
+              UI.FlowRow({
+                spacing: 8,
+                runSpacing: 8,
+                fillMaxWidth: true,
+                content: [
+                  UI.Button({ text: '丢弃并返回', modifier: tap, onClick: confirmExit }),
+                  UI.OutlinedButton({ content: UI.Text({ text: '继续编辑' }), modifier: tap, onClick: stayEdit }),
+                ],
+              }),
+            ],
+          }),
+        })
+      );
+    }
+
+    head.push(
+      UI.TextField({
+        label: '标题（气泡上显示这个）',
+        value: form.title,
+        onValueChange: (value: string) => setForm({ ...form, title: value }),
+        singleLine: true,
+        fillMaxWidth: true,
+      }),
+      UI.TextField({
+        label: '内容（要复制 / 发送的正文）',
+        value: form.content,
+        onValueChange: (value: string) => setForm({ ...form, content: value }),
+        minLines: 6,
+        maxLines: 16,
+        fillMaxWidth: true,
+      }),
+      UI.TextField({
+        label: '分类（可留空）',
+        value: form.category,
+        onValueChange: (value: string) => setForm({ ...form, category: value }),
+        singleLine: true,
+        fillMaxWidth: true,
+      }),
+      UI.Text({ text: '点一下做什么', style: 'labelLarge' }),
+      UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true, content: actionChips }),
+      UI.Text({ text: '图标', style: 'labelLarge' }),
+      UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true, content: iconChips }),
+      UI.Row({
+        spacing: 10,
+        verticalAlignment: 'center',
+        content: [
+          UI.Switch({
+            checked: form.pinned,
+            onCheckedChange: (value: boolean) => setForm({ ...form, pinned: value }),
+          }),
+          UI.Text({ text: '置顶这个气泡', style: 'bodyMedium' }),
+        ],
+      }),
+      UI.TextButton({
+        text: '清空占位符记忆',
+        modifier: tap,
+        onClick: () => {
+          const target = data.snippets.find(s => s.id === form.id);
+          if (!target) {
+            setNotice('新片段还没有保存，没有记忆可清');
+            return;
+          }
+          clearHolders(target);
+        },
+      })
+    );
+
+    return UI.Box({
+      fillMaxSize: true,
+      content: [
+        UI.ScrollArea({
+          fillMaxSize: true,
+          content: UI.Column({ fillMaxWidth: true, padding: 16, spacing: 14, content: head }),
+        }),
+        noticeLayer(),
+      ],
     });
   }
 
@@ -903,6 +1153,12 @@ function build(ctx: ComposeContext): unknown {
         ],
       }),
     });
+  }
+
+  // v1.4.2 A 档：编辑期间整页切到编辑视图，列表不渲染，
+  // 表单从顶部开始，点「编辑」后立刻就在眼前，也不需要滚动定位。
+  if (editing) {
+    return buildEditorView();
   }
 
   const blocks: unknown[] = [];
@@ -971,26 +1227,10 @@ function build(ctx: ComposeContext): unknown {
       color: cDim,
     })
   );
-  blocks.push(section('点一下就用', bubbleChildren));
+  blocks.push(section('点一下就用', bubbleChildren, 'bubbles'));
 
-  // 提示条
-  if (notice) {
-    blocks.push(
-      UI.Card({
-        fillMaxWidth: true,
-        content: UI.Column({ padding: 12, content: [UI.Text({ text: notice, color: cPrimary, style: 'bodyMedium' })] }),
-      })
-    );
-  }
-  if (error) {
-    blocks.push(
-      UI.Card({
-        fillMaxWidth: true,
-        content: UI.Column({ padding: 12, content: [UI.Text({ text: error, color: cError, style: 'bodyMedium' })] }),
-      })
-    );
-  }
-
+  // 提示条（v1.4.2）：不再作为参与布局的卡片，改由页面末尾的 noticeLayer() 画成浮层，
+  // 出现与消失都不改变内容高度，页面不会因此上下跳。
   // 呈现方式
   const modeButtons = MODES.map(mode => {
     const active = data.config.mode === mode.id;
@@ -1117,7 +1357,7 @@ function build(ctx: ComposeContext): unknown {
         style: 'bodySmall',
         color: cPrimary,
       }),
-    ])
+    ], 'mode')
   );
 
   // AI 辅助
@@ -1212,7 +1452,7 @@ function build(ctx: ComposeContext): unknown {
         style: 'bodySmall',
         color: cDim,
       }),
-    ])
+    ], 'ai')
   );
 
   // 组合插入条：勾选 2–3 条拼成一次插入
@@ -1298,100 +1538,12 @@ function build(ctx: ComposeContext): unknown {
         fillMaxWidth: true,
       }),
       UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true, content: catChips }),
-    ])
+    ], 'search')
   );
 
-  // 编辑器
-  if (editing) {
-    const actionChips = ACTIONS.map(act =>
-      act.id === form.action
-        ? UI.Button({ text: act.label, onClick: () => setForm({ ...form, action: act.id }) })
-        : UI.OutlinedButton({
-            content: UI.Text({ text: act.label }),
-            onClick: () => setForm({ ...form, action: act.id }),
-          })
-    );
-    const iconChips = ICON_CHOICES.map(choice => {
-      const active = choice.icon === (form.icon || 'ChatBubble');
-      const onPick = () => setForm({ ...form, icon: choice.icon });
-      // 按钮上只显示中文名，图标靠 Icon 组件画；不再把 ChatBubble 这类技术名露给用户
-      const inner = UI.Row({
-        spacing: 4,
-        verticalAlignment: 'center',
-        content: [
-          UI.Icon({ name: choice.icon, size: 16, tint: active ? '#FFFFFF' : cOnSurface }),
-          active
-            ? UI.Text({ text: choice.label, style: 'labelMedium', color: '#FFFFFF' })
-            : UI.Text({ text: choice.label, style: 'labelMedium' }),
-        ],
-      });
-      return active
-        ? UI.Button({ content: inner, modifier: tap, onClick: onPick })
-        : UI.OutlinedButton({ content: inner, modifier: tap, onClick: onPick });
-    });
-    blocks.push(
-      section(editing === 'new' ? '新增片段' : '编辑片段', [
-        UI.TextField({
-          label: '标题（气泡上显示这个）',
-          value: form.title,
-          onValueChange: (value: string) => setForm({ ...form, title: value }),
-          singleLine: true,
-          fillMaxWidth: true,
-        }),
-        UI.TextField({
-          label: '内容（要复制 / 发送的正文）',
-          value: form.content,
-          onValueChange: (value: string) => setForm({ ...form, content: value }),
-          minLines: 4,
-          maxLines: 12,
-          fillMaxWidth: true,
-        }),
-        UI.TextField({
-          label: '分类（可留空）',
-          value: form.category,
-          onValueChange: (value: string) => setForm({ ...form, category: value }),
-          singleLine: true,
-          fillMaxWidth: true,
-        }),
-        UI.Text({ text: '点一下做什么', style: 'labelLarge' }),
-        UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true, content: actionChips }),
-        UI.Text({ text: '图标', style: 'labelLarge' }),
-        UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true, content: iconChips }),
-        UI.Row({
-          spacing: 10,
-          verticalAlignment: 'center',
-          content: [
-            UI.Switch({
-              checked: form.pinned,
-              onCheckedChange: (value: boolean) => setForm({ ...form, pinned: value }),
-            }),
-            UI.Text({ text: '置顶这个气泡', style: 'bodyMedium' }),
-          ],
-        }),
-        UI.Row({
-          spacing: 10,
-          content: [
-            UI.Button({ text: '保存', onClick: submitForm }),
-            UI.TextButton({ text: '取消', onClick: cancelEdit }),
-            // v1.4.0：清空这条片段的占位符记忆
-            UI.TextButton({
-              text: '清空占位符记忆',
-              modifier: tap,
-              onClick: () => {
-                const target = data.snippets.find(s => s.id === form.id);
-                if (!target) {
-                  setNotice('新片段还没有保存，没有记忆可清');
-                  return;
-                }
-                clearHolders(target);
-              },
-            }),
-          ],
-        }),
-      ])
-    );
-  } else {
-    blocks.push(section('新增', [UI.Button({ text: '添加一条片段', onClick: startCreate })]));
+  // 编辑器（v1.4.2：不再内联在页面中部，改为整页编辑视图）
+  if (!editing) {
+    blocks.push(section('新增', [UI.Button({ text: '添加一条片段', modifier: tap, onClick: startCreate })]));
   }
 
   // 管理列表
@@ -1596,7 +1748,7 @@ function build(ctx: ComposeContext): unknown {
         })
       );
     }
-    blocks.push(section('帮我改', rewriteChildren));
+    blocks.push(section('帮我改', rewriteChildren, 'rewrite'));
   }
 
   // 片段链
@@ -1730,7 +1882,7 @@ function build(ctx: ComposeContext): unknown {
       );
     }
   }
-  advanced.push(section('片段链（分步工作流）', chainChildren));
+  advanced.push(section('片段链（分步工作流）', chainChildren, 'chains'));
 
   // 使用统计与清理建议
   const report = usageReport(data);
@@ -1782,7 +1934,7 @@ function build(ctx: ComposeContext): unknown {
     ),
     UI.Text({ text: '统计纯本地计算，不发任何请求。', style: 'bodySmall', color: cDim }),
   ];
-  advanced.push(section('使用统计', statChildren));
+  advanced.push(section('使用统计', statChildren, 'stats'));
 
   // 快照备份
   const snapChildren: unknown[] = [
@@ -1824,7 +1976,7 @@ function build(ctx: ComposeContext): unknown {
       })
     );
   }
-  advanced.push(section('快照备份', snapChildren));
+  advanced.push(section('快照备份', snapChildren, 'snap'));
 
   // Markdown 导出
   const mdChildren: unknown[] = [];
@@ -1858,7 +2010,7 @@ function build(ctx: ComposeContext): unknown {
       UI.Text({ text: '按分类分组，人能直接读的版本。导出前会先给你预览。', style: 'bodySmall', color: cDim })
     );
   }
-  advanced.push(section('导出 Markdown', mdChildren));
+  advanced.push(section('导出 Markdown', mdChildren, 'md'));
 
   // 分类色点开关
   advanced.push(
@@ -1876,11 +2028,11 @@ function build(ctx: ComposeContext): unknown {
         ],
       }),
       UI.Text({ text: '色点不改变气泡高度与尺寸。', style: 'bodySmall', color: cDim }),
-    ])
+    ], 'dot')
   );
 
 
-  blocks.push(section('管理片段', listChildren));
+  blocks.push(section('管理片段', listChildren, 'manage'));
 
   // 导入导出
   blocks.push(
@@ -1904,7 +2056,7 @@ function build(ctx: ComposeContext): unknown {
           }),
         ],
       }),
-    ])
+    ], 'io')
   );
 
   // 不常用区块统一放到底部
@@ -1918,9 +2070,20 @@ function build(ctx: ComposeContext): unknown {
     })
   );
 
-  return UI.ScrollArea({
+  // 列表视图：ScrollArea + 不参与布局的提示浮层
+  // v1.4.2：容器与内容列都挂稳定 key，重渲染时宿主复用同一个滚动容器，
+  // 滚动位置不会因为一次 setState 就跳回顶部。
+  return UI.Box({
+    key: 'page-root',
     fillMaxSize: true,
-    content: UI.Column({ fillMaxWidth: true, padding: 16, spacing: 14, content: blocks }),
+    content: [
+      UI.ScrollArea({
+        key: 'page-scroll',
+        fillMaxSize: true,
+        content: UI.Column({ key: 'page-column', fillMaxWidth: true, padding: 16, spacing: 14, content: blocks }),
+      }),
+      noticeLayer(),
+    ],
   });
 }
 

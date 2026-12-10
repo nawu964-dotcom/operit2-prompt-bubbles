@@ -11,13 +11,13 @@
 
 ## 下载
 
-- **最新版 [v1.4.0](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.4.0/com.bluefish.prompt_bubbles-1.4.0.toolpkg)** — `com.bluefish.prompt_bubbles-1.4.0.toolpkg`（142964 字节）
+- **最新版 [v1.4.2](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.4.2/com.bluefish.prompt_bubbles-1.4.2.toolpkg)** — `com.bluefish.prompt_bubbles-1.4.2.toolpkg`（148070 字节）
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases)
 
-v1.3.0 包 SHA256：
+v1.4.2 包 SHA256：
 
 ```
-77d1f02b500065c2218d8ef8f83765dc460c0c978964fc353d0ac095bfad1bb3
+d6dff107f75a614bf7e95ae4acb37eff79e467d3e481fc288c22341efbf7b881
 ```
 
 也可以在 Operit 插件市场搜索「提示词气泡」安装。
@@ -42,6 +42,26 @@ v1.3.0 包 SHA256：
 - **管理页改完气泡条自动刷新**（v1.3.0）：存档带递增修订号，不用重启 Operit。
 - **AI 辅助**：「帮我写」可根据你的一句话、参考当前对话生成提示词；也能批量优化已有片段。
 - **分类、置顶、手动排序、实时搜索、JSON 导入导出**。
+
+## v1.4.2 更新内容
+
+### 修复
+
+1. **点「编辑」后表单不在眼前**：原来整页是一个滚动容器，编辑表单插在页面中部、编辑按钮却在底部列表里，点下去视口不动，表单落在屏幕上方看不见。现在点「编辑」或「添加一条片段」后整页切成编辑视图——顶部是返回 / 标题 / 保存 / 取消，下面直接是表单，打开即在眼前。编辑期间列表不渲染，滚动位置不会被重排打断。
+2. **设置页频繁刷新跳动**：提示条从参与布局的卡片改成不参与布局的浮层（`align + offset + zIndex`），出现与消失都不改变页面内容高度；各分区卡片与列表项补上稳定 `key`，搜索、切分类、保存、开关设置时滚动位置不再跳回顶部；草稿轮询在编辑期间跳过该轮、消费成功后立刻停表，不再每 1.5 秒空转。
+
+### 新增
+
+3. **编辑视图的未保存改动保护**：点返回 / 取消时若表单与进入时不一致，先出「丢弃并返回 / 继续编辑」二次确认。保存与删除成功不弹确认。
+
+### 变更
+
+4. **内置片段的默认动作统一为「复制」**：五条内置片段原先有三条写死成「发送」「插入」，新装用户第一次点会直接把内容发进对话或插进输入框。现在全部默认「复制」，要改动作在编辑页逐条改。新建片段与旧存档的非法动作值也都回落到「复制」，用户自己改过的合法动作保留。
+
+### 已知限制
+
+- 编辑是整页替换，编辑期间看不到气泡预览与管理列表，保存或返回后回到列表视图。
+- 数据格式未变，`data.json` 字段与 1.4.0 完全一致，可直接回退。
 
 ## v1.4.0 更新内容
 
@@ -195,9 +215,9 @@ python3 build_toolpkg.py   # 产物 → artifacts/，出包前会校验文档版
 
 | 位置 | 形式 |
 | --- | --- |
-| `manifest.json` → `version` | `1.4.0` |
-| git tag | `v1.4.0` |
-| Release 附件名 | `com.bluefish.prompt_bubbles-1.4.0.toolpkg` |
+| `manifest.json` → `version` | `1.4.2` |
+| git tag | `v1.4.2` |
+| Release 附件名 | `com.bluefish.prompt_bubbles-1.4.2.toolpkg` |
 
 自查：
 
@@ -211,7 +231,7 @@ ls artifacts/*.toolpkg
 
 | 插件 | ID | 版本 | 说明 |
 | --- | --- | --- | --- |
-| [提示词气泡](plugins/packages/external/com.bluefish.prompt_bubbles/README.md) | `com.bluefish.prompt_bubbles` | 1.4.0 | 常用提示词存成气泡，内嵌聊天输入框上方，点一下即用 |
+| [提示词气泡](plugins/packages/external/com.bluefish.prompt_bubbles/README.md) | `com.bluefish.prompt_bubbles` | 1.4.2 | 常用提示词存成气泡，内嵌聊天输入框上方，点一下即用 |
 
 ## 反馈
 

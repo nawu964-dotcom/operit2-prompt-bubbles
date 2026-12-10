@@ -506,3 +506,23 @@ test('1.4.0 normalizeChains 剔除残缺项', () => {
   assert.deepStrictEqual(chains[0].stepIds, ['s1', 's2']);
   assert.strictEqual(chains[1].title, '未命名链');
 });
+
+
+test('1.4.2 内置片段默认动作全为 copy', () => {
+  const list = core.builtinSnippets();
+  assert.ok(list.length >= 5);
+  for (const item of list) {
+    assert.strictEqual(item.action, 'copy', item.title + ' 的默认动作应为 copy');
+  }
+});
+
+test('1.4.2 空片段默认动作为 copy', () => {
+  assert.strictEqual(core.emptySnippet().action, 'copy');
+});
+
+test('1.4.2 旧存档非法 action 回落 copy', () => {
+  const fixed = core.normalizeSnippet({ title: 'x', action: 'unknown-thing' });
+  assert.strictEqual(fixed.action, 'copy');
+  const kept = core.normalizeSnippet({ title: 'y', action: 'send' });
+  assert.strictEqual(kept.action, 'send', '用户自己改过的合法动作要保留');
+});
