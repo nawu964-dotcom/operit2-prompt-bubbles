@@ -42,6 +42,32 @@ export async function currentChatId(): Promise<string> {
 }
 
 /**
+ * 取当前活动对话的标题。
+ * 取不到时返回空串，绝不抛错。
+ * @returns 对话标题；取不到返回 ''
+ */
+export async function currentChatTitle(): Promise<string> {
+  try {
+    const list = await Tools.Chat.listAll();
+    if (!list) return '';
+    const chats = Array.isArray(list.chats) ? list.chats : [];
+    const id = String((list && list.currentChatId) || '').trim();
+    if (id) {
+      const byId = chats.find(row => row && row.id === id);
+      if (byId) {
+        const title = typeof byId.title === 'string' ? byId.title.trim() : '';
+        return title;
+      }
+    }
+    const current = chats.find(row => row && row.isCurrent === true);
+    if (!current) return '';
+    return typeof current.title === 'string' ? String(current.title).trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * 执行一个片段的动作。
  *
  * 「发送」会等真实回执：失败就返回 ok=false，由调用方显示错误。

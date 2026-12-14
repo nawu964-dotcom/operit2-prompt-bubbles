@@ -2,6 +2,30 @@
 
 版本号与 `prompt_bubbles/manifest.json` 的 `version` / `version_name` 保持一致。
 
+## 1.5.0 — 2026-12-14
+
+详细条目见 [插件内 CHANGELOG](plugins/packages/external/com.bluefish.prompt_bubbles/CHANGELOG.md)。
+
+### 新增
+
+- `{{对话标题}}` 真正自动取值（之前只能手填），取不到回落弹框。
+- 批量优化「停在这里」、片段克隆、气泡「刚用过」小圆点（最多 3 个，不改气泡高度）。
+- 片段失效提醒行、导入前预览（确认才落盘）、编辑表单字数与估算 token。
+- `/bubbles export [路径]` 与 `/bubbles import <路径>`。
+
+### 修复
+
+- 「刚用过」圆点不会按时消失（定时器不续期 + 已过期片段污染最早到期时刻）。
+- `recentUsedIds()` 死代码，圆点现在真的受 limit 限制。
+- 导入失败时残留旧预览（可能误写上一份数据）。
+- 失效提醒行几乎点不中（裸 Text 加 clickable 改为 TextButton）。
+
+### 已验证
+
+- `tsc` 两个 tsconfig 均 0 错误；`node --test` 56/56 全过。
+- 打包 24 条目，`manifest.json` 与 `main.js` 在 zip 根。
+- 安装后 SHA256 与打包产物逐字节一致。
+
 ## 1.2.1 — 2026-12-04
 
 ### 变更

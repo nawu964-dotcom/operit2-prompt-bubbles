@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.IPC_PENDING = void 0;
 exports.startNewChat = startNewChat;
 exports.currentChatId = currentChatId;
+exports.currentChatTitle = currentChatTitle;
 exports.runAction = runAction;
 /** IPC 频道：UI 上下文 → main 上下文暂存待插入文本。 */
 exports.IPC_PENDING = 'prompt_bubbles.set_pending';
@@ -28,6 +29,34 @@ async function currentChatId() {
     try {
         const list = await Tools.Chat.listAll();
         return String((list && list.currentChatId) || '').trim();
+    }
+    catch {
+        return '';
+    }
+}
+/**
+ * 取当前活动对话的标题。
+ * 取不到时返回空串，绝不抛错。
+ * @returns 对话标题；取不到返回 ''
+ */
+async function currentChatTitle() {
+    try {
+        const list = await Tools.Chat.listAll();
+        if (!list)
+            return '';
+        const chats = Array.isArray(list.chats) ? list.chats : [];
+        const id = String((list && list.currentChatId) || '').trim();
+        if (id) {
+            const byId = chats.find(row => row && row.id === id);
+            if (byId) {
+                const title = typeof byId.title === 'string' ? byId.title.trim() : '';
+                return title;
+            }
+        }
+        const current = chats.find(row => row && row.isCurrent === true);
+        if (!current)
+            return '';
+        return typeof current.title === 'string' ? String(current.title).trim() : '';
     }
     catch {
         return '';

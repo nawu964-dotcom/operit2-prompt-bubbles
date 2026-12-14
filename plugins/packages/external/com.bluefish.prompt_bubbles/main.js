@@ -136,12 +136,12 @@ function registerToolPkg() {
                 zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志、aitest 测模型。',
                 en: 'Prompt Bubbles maintenance: selftest, list, mode, autolog.',
             },
-            usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|send <标题>|autolog|aitest]',
+            usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|send <标题>|export [路径]|import <路径>|autolog|aitest]',
             args: [
                 {
                     name: 'action',
                     required: false,
-                    options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'send', 'autolog', 'aitest'],
+                    options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'send', 'export', 'import', 'autolog', 'aitest'],
                 },
                 { name: 'mode', required: false, options: ['page', 'composer', 'both'] },
             ],
@@ -336,6 +336,75 @@ async function onCoreCommand(event) {
             stdout: head + (notes.length ? '\n' + notes.join('\n') : ''),
             json: { ok: result.ok, title: found.title, originalAction: found.action },
         };
+    }
+    // v1.5.0：/bubbles export [路径] —— 导出全部片段为 JSON（不给路径则写到数据目录）
+    if (action === 'export') {
+        try {
+            const data = await (0, storage_1.loadData)();
+            const content = (0, core_1.exportPayload)(data);
+            let path = String(argv[1] || '').trim();
+            if (!path) {
+                const dir = await (0, storage_1.resolveDir)();
+                const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+                path = dir + '/bubbles-export-' + stamp + '.json';
+            }
+            await Tools.Files.write(path, content);
+            return { stdout: path, json: { ok: true, path, bytes: content.length } };
+        }
+        catch (cause) {
+            return { stderr: '导出失败：' + (cause instanceof Error ? cause.message : String(cause)), json: { ok: false } };
+        }
+    }
+    // v1.5.0：/bubbles import <路径> —— 先打印预览清单，再按 merge 规则落盘
+    if (action === 'import') {
+        const path = String(argv[1] || '').trim();
+        if (!path) {
+            return { stderr: '用法：/bubbles import <路径>', json: { ok: false } };
+        }
+        let text = '';
+        try {
+            text = await (0, storage_1.readText)(path);
+        }
+        catch (cause) {
+            return { stderr: '读取失败：' + (cause instanceof Error ? cause.message : String(cause)) + '（路径：' + path + '）', json: { ok: false } };
+        }
+        let data;
+        try {
+            data = await (0, storage_1.loadData)();
+        }
+        catch (cause) {
+            return { stderr: '读存档失败：' + (cause instanceof Error ? cause.message : String(cause)) + '（数据未改动）', json: { ok: false } };
+        }
+        let preview;
+        try {
+            preview = (0, core_1.computeImportPreview)(data, text);
+        }
+        catch (cause) {
+            return { stderr: '解析失败：' + (cause instanceof Error ? cause.message : String(cause)) + '（数据未改动）', json: { ok: false } };
+        }
+        const lines = [];
+        lines.push('新增 ' + preview.added.length + ' 条');
+        for (const title of preview.added)
+            lines.push('  · ' + title);
+        lines.push('覆盖 ' + preview.updated.length + ' 条');
+        for (const row of preview.updated) {
+            lines.push('  · ' + row.title);
+            lines.push('    原：' + row.before);
+            lines.push('    新：' + row.after);
+        }
+        lines.push('跳过 ' + preview.skipped.length + ' 条（标题重复）');
+        for (const title of preview.skipped)
+            lines.push('  · ' + title);
+        try {
+            const result = (0, core_1.importPayload)(data, text, 'merge');
+            await (0, storage_1.saveData)(result.data);
+            lines.push('——');
+            lines.push('已写入：新增 ' + result.added + ' / 覆盖 ' + result.updated + ' / 跳过 ' + result.skipped);
+            return { stdout: lines.join('\n'), json: { ok: true, added: result.added, updated: result.updated, skipped: result.skipped } };
+        }
+        catch (cause) {
+            return { stderr: '导入失败：' + (cause instanceof Error ? cause.message : String(cause)) + '（数据未改动）', json: { ok: false } };
+        }
     }
     if (action === 'aitest') {
         const ctx = await (0, ai_1.readContext)(3);

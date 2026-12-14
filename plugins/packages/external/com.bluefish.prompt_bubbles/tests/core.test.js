@@ -200,7 +200,6 @@ test('占位符：提取去重、自动值、替换、留空保留', () => {
   const now = new Date(2026, 0, 2, 3, 4);
   assert.strictEqual(core.builtinPlaceholder('日期', now), '2026-01-02');
   assert.strictEqual(core.builtinPlaceholder('时间', now), '03:04');
-  assert.strictEqual(core.builtinPlaceholder('对话标题', now), null);
 
   const filled = core.applyPlaceholders('{{日期}} {{主题}} {{未知}}', { 主题: '测试' }, now);
   assert.strictEqual(filled, '2026-01-02 测试 {{未知}}', '内置自动填，未给值保留原样');
@@ -525,4 +524,192 @@ test('1.4.2 旧存档非法 action 回落 copy', () => {
   assert.strictEqual(fixed.action, 'copy');
   const kept = core.normalizeSnippet({ title: 'y', action: 'send' });
   assert.strictEqual(kept.action, 'send', '用户自己改过的合法动作要保留');
+});
+
+// ===== v1.5.0 新增测试 =====
+
+test('1.5.0 core 层不含宿主取值：对话标题仍为 null，由界面层注入', () => {
+  const now = new Date(2026, 0, 2, 3, 4);
+  assert.strictEqual(core.builtinPlaceholder('对话标题', now), null, 'core 是纯函数，标题必须由 actions.ts 注入');
+});
+
+test('1.5.0 内置占位符日期与时间仍自动取值', () => {
+  const now = new Date(2026, 0, 2, 3, 4);
+  assert.strictEqual(core.builtinPlaceholder('日期', now), '2026-01-02');
+  assert.strictEqual(core.builtinPlaceholder('时间', now), '03:04');
+  assert.strictEqual(core.builtinPlaceholder('未知', now), null);
+});
+
+test('1.5.0 cloneSnippet 克隆字段正确且紧随原片段', () => {
+  const data = {
+    version: 1,
+    rev: 3,
+    snippets: [
+      { id: 'a', title: '甲', content: 'c-a', category: '', icon: 'ChatBubble', action: 'copy', pinned: false },
+      {
+        id: 'b',
+        title: '乙',
+        content: '正文',
+        category: '模板',
+        icon: 'Star',
+        action: 'send',
+        pinned: true,
+        usedCount: 5,
+        lastUsedAt: 1234,
+        history: [{ content: '旧正文', savedAt: 99 }],
+        holderValues: { 主题: '测试' },
+      },
+      { id: 'c', title: '丙', content: 'c-c', category: '', icon: 'ChatBubble', action: 'copy', pinned: false },
+    ],
+    config: core.defaultConfig(),
+  };
+  const originIndex = data.snippets.findIndex(s => s.id === 'b');
+  const next = core.cloneSnippet(data, 'b');
+  assert.strictEqual(next.snippets.length, 4);
+
+  const copy = next.snippets[originIndex + 1];
+  assert.notStrictEqual(copy.id, 'b', '副本 id 必须不同');
+  assert.ok(copy.id, '副本必须有 id');
+  assert.strictEqual(copy.title, '乙（副本）');
+  assert.strictEqual(copy.content, '正文');
+  assert.strictEqual(copy.category, '模板');
+  assert.strictEqual(copy.icon, 'Star');
+  assert.strictEqual(copy.action, 'send');
+  assert.strictEqual(copy.pinned, true);
+  assert.strictEqual(copy.usedCount, 0, '副本不继承使用次数');
+  assert.strictEqual(copy.lastUsedAt, 0, '副本不继承最近使用时间');
+  assert.strictEqual(copy.history.length, 0, '副本不继承历史版本');
+  assert.deepStrictEqual(copy.holderValues, {}, '副本不继承占位符记忆');
+  assert.strictEqual(next.snippets.findIndex(s => s.id === 'b'), originIndex, '原片段下标不变');
+
+  // 原片段字段未被改动
+  const origin = next.snippets[originIndex];
+  assert.strictEqual(origin.title, '乙');
+  assert.strictEqual(origin.content, '正文');
+  assert.strictEqual(origin.usedCount, 5);
+  assert.strictEqual(origin.lastUsedAt, 1234);
+  assert.strictEqual(origin.history.length, 1);
+  assert.strictEqual(origin.holderValues['主题'], '测试');
+  // 后面那条仍在副本之后
+  assert.strictEqual(next.snippets[originIndex + 2].id, 'c');
+});
+
+test('1.5.0 cloneSnippet 克隆不存在的 id 不报错', () => {
+  const data = core.defaultData();
+  const before = data.snippets.length;
+  let next = null;
+  assert.doesNotThrow(() => {
+    next = core.cloneSnippet(data, 'no-such-id');
+  });
+  assert.strictEqual(next.snippets.length, before, '不存在的 id 不应新增任何片段');
+});
+
+test('1.5.0 recentUsedIds 只取用过的并按最近倒序', () => {
+  const make = (id, lastUsedAt) => ({ ...core.emptySnippet(), id, title: id, lastUsedAt });
+
+  // 没用过的不计入
+  const list = [make('never', 0), make('a', 100), make('b', 300), make('c', 200)];
+  assert.deepStrictEqual(core.recentUsedIds(list, 3), ['b', 'c', 'a'], '应按 lastUsedAt 倒序');
+  assert.deepStrictEqual(core.recentUsedIds(list, 1), ['b'], '超过 limit 只取 limit 个');
+  assert.deepStrictEqual(core.recentUsedIds([make('x', 0)], 3), [], '全都没用过应为空数组');
+  assert.deepStrictEqual(core.recentUsedIds([], 3), [], '空列表不报错');
+  assert.deepStrictEqual(core.recentUsedIds(null, 3), [], '非数组不报错');
+
+  // lastUsedAt 相同时按原顺序稳定
+  const same = [make('p', 500), make('q', 500), make('r', 500)];
+  assert.deepStrictEqual(core.recentUsedIds(same, 3), ['p', 'q', 'r'], '同时间戳应保持原顺序');
+  assert.deepStrictEqual(core.recentUsedIds(same, 2), ['p', 'q']);
+});
+
+test('1.5.0 旧存档缺 recentDot 时补 true', () => {
+  assert.strictEqual(core.normalizeData({ config: {} }).config.recentDot, true);
+  assert.strictEqual(core.normalizeData({ config: { recentDot: false } }).config.recentDot, false);
+  assert.strictEqual(core.defaultConfig().recentDot, true);
+});
+
+test('1.5.0 computeImportPreview 与 importPayload 规则一致', () => {
+  const longOld = 'O'.repeat(120);
+  const longNew = 'N'.repeat(120);
+  const base = {
+    version: 1,
+    rev: 0,
+    snippets: [
+      { id: 'a', title: '甲', content: longOld, category: '', icon: 'ChatBubble', action: 'copy', pinned: false },
+      { id: 'b', title: '乙', content: 'keep', category: '', icon: 'ChatBubble', action: 'copy', pinned: false },
+    ],
+    config: core.defaultConfig(),
+  };
+  const text = JSON.stringify({
+    snippets: [
+      { id: 'a', title: '甲', content: longNew },   // 同 id -> 覆盖
+      { id: 'c', title: '乙', content: 'dup' },     // 同标题不同 id -> 跳过
+      { id: 'd', title: '丙', content: 'fresh' },   // 全新 -> 新增
+    ],
+  });
+
+  const preview = core.computeImportPreview(base, text);
+  assert.deepStrictEqual(preview.added, ['丙']);
+  assert.deepStrictEqual(preview.skipped, ['乙']);
+  assert.strictEqual(preview.updated.length, 1);
+  assert.strictEqual(preview.updated[0].title, '甲');
+  assert.strictEqual(preview.updated[0].before.length, 80, 'before 只截前 80 字');
+  assert.strictEqual(preview.updated[0].after.length, 80, 'after 只截前 80 字');
+  assert.strictEqual(preview.updated[0].before, longOld.slice(0, 80));
+  assert.strictEqual(preview.updated[0].after, longNew.slice(0, 80));
+  assert.strictEqual(preview.payload, undefined, '预览不含 payload 字段');
+
+  // 与 importPayload 的 merge 结果三个数字分别相等
+  const result = core.importPayload(base, text, 'merge');
+  assert.strictEqual(preview.added.length, result.added);
+  assert.strictEqual(preview.updated.length, result.updated);
+  assert.strictEqual(preview.skipped.length, result.skipped);
+  assert.strictEqual(result.added, 1);
+  assert.strictEqual(result.updated, 1);
+  assert.strictEqual(result.skipped, 1);
+
+  // 错误路径
+  assert.throws(() => core.computeImportPreview(base, 'not json'), (err) => {
+    assert.strictEqual(err.message, '不是合法 JSON');
+    return true;
+  });
+  assert.throws(() => core.computeImportPreview(base, '[]'), (err) => {
+    assert.strictEqual(err.message, '没有可导入的片段');
+    return true;
+  });
+  assert.throws(() => core.computeImportPreview(base, JSON.stringify({ snippets: [] })), (err) => {
+    assert.strictEqual(err.message, '没有可导入的片段');
+    return true;
+  });
+
+  // items 形态也要支持，且与 importPayload 一致
+  const itemsText = JSON.stringify({ items: [{ id: 'd', title: '丙', content: 'fresh' }] });
+  const itemsPreview = core.computeImportPreview(base, itemsText);
+  const itemsResult = core.importPayload(base, itemsText, 'merge');
+  assert.strictEqual(itemsPreview.added.length, itemsResult.added);
+  assert.deepStrictEqual(itemsPreview.added, ['丙']);
+});
+
+test('1.5.0 estimateTokens 按公式粗估且单调不减', () => {
+  assert.strictEqual(core.estimateTokens(''), 0);
+  assert.strictEqual(core.estimateTokens('中文十个字啊啊啊啊啊'), 6, '10 个汉字应为 6');
+  assert.strictEqual(core.estimateTokens('a b c d e '), 4, '10 个其他字符（含空格）应为 4');
+
+  // 长度递增时估算值单调不减
+  const sizes = [1, 2, 5, 10, 50, 200];
+  let lastCjk = -1;
+  let lastOther = -1;
+  for (const n of sizes) {
+    const cjkValue = core.estimateTokens('中'.repeat(n));
+    const otherValue = core.estimateTokens('a'.repeat(n));
+    assert.ok(cjkValue >= lastCjk, '中文 n=' + n + ' 应单调不减');
+    assert.ok(otherValue >= lastOther, '英文 n=' + n + ' 应单调不减');
+    lastCjk = cjkValue;
+    lastOther = otherValue;
+  }
+
+  // 代理对（emoji）按码点算一个「其他字符」，不该被算成两个
+  assert.strictEqual(core.estimateTokens('😀'), Math.round(1 * 0.35), '代理对按 1 个码点计');
+  // 中英混排按公式加权
+  assert.strictEqual(core.estimateTokens('中a'), Math.round(1 * 0.6 + 1 * 0.35));
+  assert.strictEqual(core.estimateTokens(null), 0, '非字符串输入不报错');
 });

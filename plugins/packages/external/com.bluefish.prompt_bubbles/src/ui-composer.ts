@@ -18,14 +18,19 @@ import {
   rememberHolderValues,
   categoryColor,
   joinSnippets,
+  builtinPlaceholder,
+  recentUsedIds,
 } from './core';
 import { loadData, saveData, writeDraft, peekRev } from './storage';
-import { runAction, startNewChat, currentChatId } from './actions';
+import { runAction, startNewChat, currentChatId, currentChatTitle } from './actions';
 import { ComposeContext } from './host';
 import { readContext, callModelAuto, AI_FUNCTION_TYPES, splitTitle, buildSystemWrite } from './ai';
 
 /** 轮询存档 rev 的间隔（毫秒）。管理页改完数据后气泡条靠它自动刷新。 */
 const REV_POLL_MS = 1500;
+
+/** 「刚用过」小圆点的存活窗口（毫秒）。点过 10 分钟内显示。 */
+const RECENT_WINDOW_MS = 10 * 60 * 1000;
 
 /** 触控目标最小边长（dp）。 */
 const TAP_MIN = 48;
@@ -101,6 +106,10 @@ function build(ctx: ComposeContext): unknown {
     null
   );
   const [holderValues, setHolderValues] = ctx.useState<Record<string, string>>('barHolderValues', {});
+  /** 本次「对话标题」是否由宿主自动取到（v1.5.0）。非空时不许进占位符记忆。 */
+  const [autoTitle, setAutoTitle] = ctx.useState<string>('barAutoTitle', '');
+  /** 判断「刚用过」圆点是否到期的当前时刻（v1.5.0）。只在圆点真的到期时被 set 一次。 */
+  const [barNow, setBarNow] = ctx.useState<number>('barNow', Date.now());
   // 记录当前已知的 rev，用于轮询比对
   const knownRev = ctx.useRef<number>('barKnownRev', -1);
 
@@ -164,6 +173,37 @@ function build(ctx: ComposeContext): unknown {
     [notice]
   );
 
+  // v1.5.0「刚用过」圆点到期：只在最早的一条真的到期那一刻 setBarNow 一次，
+  // 平时不触发重渲染（不许塞进 rev 轮询，那会让气泡条每 1.5 秒重建、横向滚动位置可能被重置）。
+  //
+  // v1.5.0 修复：原来 deps 只有 [data]，定时器触发 setBarNow 后 effect 不会重跑，
+  // 于是只有「最早到期的那一条」会消失，后面错峰到期的圆点永远挂着
+  // （barNow 卡在第一次到期的时刻，showRecentDot 恒为真）。
+  // 现在把 barNow 也放进 deps：每到期一次就重算下一个到期点，形成续期链，
+  // 仍然只在真正到期时重渲染，不会退化成轮询。
+  ctx.useEffect(
+    'bar-recent-expire',
+    () => {
+      if (!data) return () => undefined; // data 初始为 null，必须先判空
+      // 只算「还没过期」的那些：过期的已经不显示圆点，
+      // 再拿它们算最早到期会永远返回同一个过去的时刻，导致后面错峰到期的圆点永远不消失。
+      const pending = data.snippets
+        .map(item => Number(item.lastUsedAt))
+        .filter(value => Number.isFinite(value) && value > 0)
+        .map(value => value + RECENT_WINDOW_MS)
+        .filter(expire => expire > barNow);
+      // 没有待到期的了（全部已过期或从没用过），不再续期
+      if (!pending.length) return () => undefined;
+      const nextExpire = Math.min(...pending);
+      const delay = Math.max(0, nextExpire - Date.now());
+      // 到点就把时钟推到「恰好过期」的那一瞬（+1ms），不用 Date.now()：
+      // 定时器从设置到真正执行会有几毫秒拖延，那会让「到期判定」与「圆点判定」错开一拍。
+      const timer = setTimeout(() => setBarNow(nextExpire + 1), delay) as unknown as number;
+      return () => clearTimeout(timer);
+    },
+    [data, barNow]
+  );
+
   // 存档未就绪：零高度占位（不能返回 null）
   if (!data) return UI.Box({ fillMaxWidth: true, height: 0 });
 
@@ -211,17 +251,50 @@ function build(ctx: ComposeContext): unknown {
    */
   function fire(item: Snippet, action?: SnippetAction): void {
     const act: SnippetAction = action || item.action || 'copy';
-    const names = extractPlaceholders(item.content).filter(name => {
-      // 内置占位符（日期/时间）自动算，不用问用户
-      return name !== '日期' && name !== '时间';
-    });
-    if (!names.length) {
+    // v1.5.0：判定统一走 core.builtinPlaceholder，「对话标题」不再硬编码排除
+    const names = extractPlaceholders(item.content);
+    const needFill = names.filter(n => builtinPlaceholder(n) === null);
+    if (!needFill.length) {
+      setAutoTitle('');
       exec(item, act, applyPlaceholders(item.content, {}));
       return;
     }
-    // v1.4.0：用上次填过的值预填，只需改动的部分
-    setHolderValues(holderPrefill(item));
-    setHolders({ item, names, action: act });
+    // 不含「对话标题」：完全保持 1.4.x 行为，不引入异步
+    if (needFill.indexOf('对话标题') < 0) {
+      setAutoTitle('');
+      setHolderValues(holderPrefill(item));
+      setHolders({ item, names: needFill, action: act });
+      return;
+    }
+    // 唯一需要宿主取值的分支：{{对话标题}} 由 actions.currentChatTitle() 取
+    currentChatTitle()
+      .then(title => {
+        if (!title) {
+          // 取不到：回落到让用户手填（禁止填空串、禁止报错）
+          setAutoTitle('');
+          setHolderValues(holderPrefill(item));
+          setHolders({ item, names: needFill, action: act });
+          return;
+        }
+        setAutoTitle(title);
+        const rest = needFill.filter(n => n !== '对话标题');
+        if (!rest.length) {
+          // 不弹框就直接执行，autoTitle 必须在这里清掉：
+          // 否则它会残留到下一次点别的片段，若那次也没走 confirmHolders，
+          // 就会让「自动标题不写进占位符记忆」的判断误伤用户手填的值。
+          setAutoTitle('');
+          exec(item, act, applyPlaceholders(item.content, { 对话标题: title }));
+          return;
+        }
+        // holderPrefill 可能带出旧的「对话标题」记忆值，必须用真实标题覆盖
+        setHolderValues({ ...holderPrefill(item), 对话标题: title });
+        setHolders({ item, names: rest, action: act });
+      })
+      .catch(() => {
+        setAutoTitle('');
+        setHolderValues(holderPrefill(item));
+        setHolders({ item, names: needFill, action: act });
+      });
   }
 
   /** 把占位符填好的文本送去执行。 */
@@ -231,6 +304,8 @@ function build(ctx: ComposeContext): unknown {
     const target = holders.item;
     const act = holders.action;
     const filled = { ...holderValues };
+    // v1.5.0：自动取到的标题不许进占位符记忆（否则下次预填的是旧标题）
+    if (autoTitle) delete filled['对话标题'];
     setHolders(null);
     setHolderValues({});
     // v1.4.0：记住这次填的值，下次自动预填
@@ -239,6 +314,7 @@ function build(ctx: ComposeContext): unknown {
       setData(next);
       saveData(next).catch(() => undefined);
     }
+    setAutoTitle('');
     exec(target, act, text);
   }
 
@@ -252,11 +328,15 @@ function build(ctx: ComposeContext): unknown {
       setNotice('先长按气泡勾选 2–3 条');
       return;
     }
-    const text = joinSnippets(list.map(item => ({ ...item, content: applyPlaceholders(item.content, {}) })));
     setPicked([]);
     setNotice('');
-    currentChatId()
-      .then(id => runAction({ ...list[0], action: 'insert' }, id, text))
+    // v1.5.0：先取对话标题，取到非空就注入每一条；取不到保持 {}（占位符原样保留）
+    currentChatTitle()
+      .then(title => {
+        const values: Record<string, string> = title ? { 对话标题: title } : {};
+        return joinSnippets(list.map(item => ({ ...item, content: applyPlaceholders(item.content, values) })));
+      })
+      .then(text => currentChatId().then(id => runAction({ ...list[0], action: 'insert' }, id, text)))
       .then(result => setNotice(result.ok ? result.message : '失败：' + result.message))
       .catch((cause: unknown) => setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))));
   }
@@ -556,10 +636,20 @@ function build(ctx: ComposeContext): unknown {
     }),
   });
 
+  // v1.5.0 修复：圆点最多只亮 3 个（契约 4.2 定的 limit）。
+  // 之前逐条判断 lastUsedAt，10 分钟内点过多少条就亮多少个，
+  // 而 core.recentUsedIds() 定义了却没人调用，成了死代码。
+  const recentTop = recentUsedIds(snippets, 3);
   const pills = snippets.map(item => {
     const isPicked = picked.indexOf(item.id) >= 0;
     // v1.4.0：分类色点开关
     const showDot = data.config.showCategoryDot !== false;
+    // v1.5.0：点过 10 分钟内的片段在标题右侧显示小圆点（6dp，不撑高胶囊）
+    const showRecentDot =
+      data.config.recentDot !== false &&
+      recentTop.indexOf(item.id) >= 0 &&
+      Number(item.lastUsedAt) > 0 &&
+      barNow - Number(item.lastUsedAt) <= RECENT_WINDOW_MS;
     return UI.Surface({
       key: 'bar-pill-' + item.id,
       containerColor: isPicked ? cPrimary : cSurface,
@@ -595,6 +685,16 @@ function build(ctx: ComposeContext): unknown {
           isPicked
             ? UI.Text({ text: item.title, style: 'labelMedium', color: '#FFFFFF' })
             : UI.Text({ text: item.title, style: 'labelMedium' }),
+          // v1.5.0「刚用过」小圆点：追加在标题之后，6dp、不改 padding、不撑高
+          showRecentDot ? UI.Spacer({ width: 4 }) : null,
+          showRecentDot
+            ? UI.Box({
+                modifier: ctx.Modifier
+                  .size(6, 6)
+                  .background(isPicked ? '#FFFFFF' : cPrimary, { type: 'circle' }),
+                content: [],
+              })
+            : null,
         ],
       }),
     });

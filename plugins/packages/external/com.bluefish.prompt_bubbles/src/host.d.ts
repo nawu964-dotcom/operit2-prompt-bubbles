@@ -169,7 +169,10 @@ export interface ToolsGlobal {
     setClipboardText(text: string): Promise<string>;
   };
   Chat: {
-    listAll(): Promise<{ currentChatId?: string | null }>;
+    listAll(): Promise<{
+      currentChatId?: string | null;
+      chats?: { id: string; title: string; isCurrent?: boolean }[];
+    }>;
     sendMessage(request: Record<string, unknown>): Promise<unknown>;
     createNew(options?: { setAsCurrentChat?: boolean }): Promise<{ chatId?: string; createdAt?: number }>;
     /** 读取指定对话的消息（用于「帮我写」参考上下文）。 */

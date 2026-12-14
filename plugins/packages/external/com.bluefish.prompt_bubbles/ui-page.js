@@ -13,6 +13,10 @@ const ai_1 = require("./ai");
 const ACTION_LABEL = { copy: '复制', insert: '插入', send: '发送' };
 /** 触控目标最小边长（dp）。 */
 const TAP_MIN = 48;
+/** 千分位分隔（不依赖 locale）。 */
+function formatCount(n) {
+    return String(Math.max(0, Math.floor(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
 /**
  * 出错兜底界面。
  * @param ctx 渲染上下文
@@ -117,6 +121,10 @@ function build(ctx) {
     const [mdPreview, setMdPreview] = ctx.useState('mdPreview', '');
     /** 二次确认：记住待确认的动作（链 id / snap-N / item-id），空串表示没有。 */
     const [pendingDelete, setPendingDelete] = ctx.useState('pendingDelete', '');
+    /** v1.5.0：失效提醒被点过后，把「使用统计」临时挪到「管理片段」之前。 */
+    const [statsPinned, setStatsPinned] = ctx.useState('statsPinned', false);
+    /** v1.5.0：导入前预览（确认后才落盘）。 */
+    const [importPreview, setImportPreview] = ctx.useState('importPreview', null);
     // ===== v1.4.2 新增状态 =====
     /** 编辑视图退出确认：'exit' 表示正在问「要不要丢弃改动」。 */
     const [pendingExit, setPendingExit] = ctx.useState('pendingExit', '');
@@ -466,13 +474,38 @@ function build(ctx) {
      * @param item 片段
      */
     function fire(item) {
-        const names = (0, core_1.extractPlaceholders)(item.content).filter(name => name !== '日期' && name !== '时间');
-        if (!names.length) {
+        const names = (0, core_1.extractPlaceholders)(item.content);
+        const needFill = names.filter(name => (0, core_1.builtinPlaceholder)(name) === null);
+        if (!needFill.length) {
             exec(item, (0, core_1.applyPlaceholders)(item.content, {}));
             return;
         }
-        setHolderValues({});
-        setHolders({ item, names });
+        if (needFill.indexOf('对话标题') < 0) {
+            setHolderValues({});
+            setHolders({ item, names: needFill });
+            return;
+        }
+        // 只有「对话标题」需要宿主取值，其余分支保持同步
+        (0, actions_1.currentChatTitle)()
+            .then(title => {
+            if (!title) {
+                // 取不到：回落到让用户手填
+                setHolderValues({});
+                setHolders({ item, names: needFill });
+                return;
+            }
+            const rest = needFill.filter(name => name !== '对话标题');
+            if (!rest.length) {
+                exec(item, (0, core_1.applyPlaceholders)(item.content, { 对话标题: title }));
+                return;
+            }
+            setHolderValues({ 对话标题: title });
+            setHolders({ item, names: rest });
+        })
+            .catch(() => {
+            setHolderValues({});
+            setHolders({ item, names: needFill });
+        });
     }
     /** 把填好占位符的文本送去执行。 */
     function confirmHolders() {
@@ -507,12 +540,15 @@ function build(ctx) {
             setError('先勾选 2–3 条再组合插入');
             return;
         }
-        const text = (0, core_1.joinSnippets)(list.map(item => ({ ...item, content: (0, core_1.applyPlaceholders)(item.content, {}) })));
         setPicked([]);
         setNotice('');
         setError('');
-        (0, actions_1.currentChatId)()
-            .then(id => (0, actions_1.runAction)({ ...list[0], action: 'insert' }, id, text))
+        (0, actions_1.currentChatTitle)()
+            .then(title => {
+            const values = title ? { 对话标题: title } : {};
+            return (0, core_1.joinSnippets)(list.map(item => ({ ...item, content: (0, core_1.applyPlaceholders)(item.content, values) })));
+        })
+            .then(text => (0, actions_1.currentChatId)().then(id => (0, actions_1.runAction)({ ...list[0], action: 'insert' }, id, text)))
             .then(result => {
             if (result.ok)
                 setNotice(result.message);
@@ -558,6 +594,15 @@ function build(ctx) {
         setOptQueue([]);
         setOptCurrent(null);
         setNotice('已停止批量优化，已采用 ' + optDone + ' 条');
+    }
+    /** v1.5.0 停在这里：停在当前这条待确认处，后续不再发起调用。 */
+    function pauseOptimize() {
+        optStop.current = true;
+        const dropped = optQueue.length; // 含当前待确认那条
+        setOptBusy(false);
+        setOptQueue([]);
+        setOptCurrent(null);
+        setNotice('已采用 ' + optDone + ' 条 / 放弃 ' + dropped + ' 条');
     }
     /**
      * 处理队列中的下一条。
@@ -711,6 +756,15 @@ function build(ctx) {
             discardEdit();
     }
     /**
+     * v1.5.0 克隆一条片段：紧跟原片段之后插入「（副本）」，不弹二次确认。
+     * @param item 片段
+     */
+    function cloneItem(item) {
+        const next = (0, core_1.cloneSnippet)(data, item.id);
+        const created = next.snippets.find(row => row.title === item.title + '（副本）' && row.id !== item.id);
+        persist(next, '已克隆：' + (created ? created.title : item.title + '（副本）'));
+    }
+    /**
      * 上移 / 下移。
      *
      * 置顶优先开启时只能同组内移动（跨组移动视觉上不生效），
@@ -796,6 +850,9 @@ function build(ctx) {
             setError('宿主不支持选择文件，无法导入');
             return;
         }
+        // v1.5.0 修复：先清掉上一次的预览。否则第二次选文件解析失败时，
+        // 屏幕上还挂着上一份文件的预览，用户可能误点「确认导入」把上一份数据写进去。
+        setImportPreview(null);
         picker({ picker: 'document', mimeTypes: ['application/json'] })
             .then(picked => {
             const file = picked && picked.files && picked.files[0];
@@ -804,20 +861,31 @@ function build(ctx) {
                 return null;
             }
             return (0, storage_1.readText)(file.path).then(text => {
-                const result = (0, core_1.importPayload)(data, text, 'merge');
-                setData(result.data);
-                const parts = [];
-                if (result.added)
-                    parts.push('新增 ' + result.added);
-                if (result.updated)
-                    parts.push('覆盖 ' + result.updated);
-                if (result.skipped)
-                    parts.push('跳过 ' + result.skipped + '（标题重复）');
-                const summary = parts.length ? parts.join(' / ') : '没有变化';
-                return (0, storage_1.saveData)(result.data).then(() => setNotice('已导入：' + summary));
+                // v1.5.0：只算预览、不落盘，确认后才写入
+                const preview = (0, core_1.computeImportPreview)(data, text);
+                setImportPreview({ ...preview, payload: text });
+                setError('');
+                setNotice('');
+                return null;
             });
         })
-            .catch((cause) => setError('导入失败：' + (cause instanceof Error ? cause.message : String(cause))));
+            .catch((cause) => {
+            setImportPreview(null);
+            setError('导入失败：' + (cause instanceof Error ? cause.message : String(cause)));
+        });
+    }
+    /** 确认导入：真的落盘。 */
+    function confirmImport() {
+        if (!importPreview)
+            return;
+        const result = (0, core_1.importPayload)(data, importPreview.payload, 'merge');
+        setImportPreview(null);
+        persist(result.data, '已导入：新增 ' + result.added + ' / 覆盖 ' + result.updated + ' / 跳过 ' + result.skipped);
+    }
+    /** 取消导入：清空预览，不动数据。 */
+    function cancelImport() {
+        setImportPreview(null);
+        setNotice('已取消导入');
     }
     /** 补回内置片段。 */
     function restoreBuiltins() {
@@ -979,6 +1047,10 @@ function build(ctx) {
             minLines: 6,
             maxLines: 16,
             fillMaxWidth: true,
+        }), UI.Text({
+            text: formatCount(form.content.length) + ' 字 · 约 ' + formatCount((0, core_1.estimateTokens)(form.content)) + ' token（估算）',
+            style: 'bodySmall',
+            color: cDim,
         }), UI.TextField({
             label: '分类（可留空）',
             value: form.category,
@@ -1165,6 +1237,18 @@ function build(ctx) {
             style: 'bodySmall',
             color: cDim,
         }),
+        UI.Row({
+            spacing: 10,
+            verticalAlignment: 'center',
+            content: [
+                UI.Switch({
+                    checked: data.config.recentDot !== false,
+                    onCheckedChange: (value) => persist((0, core_1.updateConfig)(data, { recentDot: value }), value ? '已开启刚用过标记' : '已关闭刚用过标记'),
+                }),
+                UI.Text({ text: '气泡上标出刚用过的片段', style: 'bodyMedium' }),
+            ],
+        }),
+        UI.Text({ text: '点过 10 分钟内的片段会在气泡右侧显示一个小圆点，不改变气泡高度。', style: 'bodySmall', color: cDim }),
         // 气泡条显示条数：标签、按钮、说明各占独立行，不再塞进同一个 FlowRow
         UI.Text({ text: '气泡条显示条数', style: 'bodyMedium' }),
         UI.FlowRow({
@@ -1318,6 +1402,7 @@ function build(ctx) {
                         content: [
                             UI.Button({ text: '采用', onClick: acceptOptimize }),
                             UI.Button({ text: '保留原样', onClick: skipOptimize }),
+                            UI.Button({ text: '停在这里', onClick: pauseOptimize }),
                         ],
                     }),
                 ],
@@ -1405,7 +1490,21 @@ function build(ctx) {
         blocks.push(section('新增', [UI.Button({ text: '添加一条片段', modifier: tap, onClick: startCreate })]));
     }
     // 管理列表
+    // v1.5.0：使用统计要在「管理片段」标题下先放一行失效提醒，所以先算好 report
+    const report = (0, core_1.usageReport)(data);
     const listChildren = [];
+    // v1.5.0 修复：这行原本是裸 Text 加 clickable，没有任何可点的视觉暗示，
+    // 用户根本不知道它能点。改用 TextButton并在文案里写明动作；
+    // 不加 tap（48dp），否则这一行小字会变成一个很重的大按钮，与原观感不符。
+    const staleLine = report.neverUsed.length || report.stale.length
+        ? UI.TextButton({
+            text: report.neverUsed.length + ' 条从未用过 · ' + report.stale.length + ' 条超过 30 天没用 · ' +
+                (statsPinned ? '收起统计' : '点一下看统计'),
+            onClick: () => setStatsPinned(!statsPinned),
+        })
+        : null;
+    if (staleLine)
+        listChildren.unshift(staleLine);
     if (!bubbles.length) {
         listChildren.push(UI.Text({ text: '没有可管理的片段。', color: cDim }));
     }
@@ -1471,6 +1570,7 @@ function build(ctx) {
                             content: [
                                 UI.TextButton({ text: '用一下', modifier: tap, onClick: () => fire(item) }),
                                 UI.TextButton({ text: '编辑', modifier: tap, onClick: () => startEdit(item) }),
+                                UI.TextButton({ text: '克隆', modifier: tap, onClick: () => cloneItem(item) }),
                                 UI.TextButton({ text: '帮我改', modifier: tap, onClick: () => startRewrite(item) }),
                                 UI.TextButton({
                                     text: '历史' + (item.history && item.history.length ? ' ' + item.history.length : ''),
@@ -1700,8 +1800,7 @@ function build(ctx) {
         }
     }
     advanced.push(section('片段链（分步工作流）', chainChildren, 'chains'));
-    // 使用统计与清理建议
-    const report = (0, core_1.usageReport)(data);
+    // 使用统计与清理建议（report 已在「管理片段」之前算好并复用）
     const statChildren = [
         UI.Text({
             text: '共 ' + report.total + ' 条片段 ｜ ' + report.categories + ' 个分类 ｜ 累计点击 ' + report.totalUses + ' 次',
@@ -1744,7 +1843,8 @@ function build(ctx) {
         })),
         UI.Text({ text: '统计纯本地计算，不发任何请求。', style: 'bodySmall', color: cDim }),
     ];
-    advanced.push(section('使用统计', statChildren, 'stats'));
+    const statsBlock = section('使用统计', statChildren, 'stats');
+    advanced.push(statsBlock);
     // 快照备份
     const snapChildren = [
         UI.Text({ text: '每次保存前会自动留一份快照，最多 5 份（data.json.1 最新）。', style: 'bodySmall', color: cDim }),
@@ -1818,9 +1918,10 @@ function build(ctx) {
         }),
         UI.Text({ text: '色点不改变气泡高度与尺寸。', style: 'bodySmall', color: cDim }),
     ], 'dot'));
-    blocks.push(section('管理片段', listChildren, 'manage'));
+    const manageBlock = section('管理片段', listChildren, 'manage');
+    blocks.push(manageBlock);
     // 导入导出
-    blocks.push(section('导入导出', [
+    const ioChildren = [
         UI.Text({
             text: '导出是一份带 format/version 的 JSON，可直接分享；导入按标题去重合并，同 id 覆盖。',
             style: 'bodySmall',
@@ -1840,10 +1941,67 @@ function build(ctx) {
                 }),
             ],
         }),
-    ], 'io'));
-    // 不常用区块统一放到底部
-    for (const item of advanced)
-        blocks.push(item);
+    ];
+    // v1.5.0：导入预览（两步导入，确认后才写入）
+    if (importPreview) {
+        const rows = [];
+        rows.push(UI.Text({ text: '新增 ' + importPreview.added.length + ' 条', style: 'bodySmall', color: cOnSurface }));
+        for (const title of importPreview.added) {
+            rows.push(UI.Text({ text: '· ' + title, style: 'bodySmall', color: cDim }));
+        }
+        rows.push(UI.Text({ text: '覆盖 ' + importPreview.updated.length + ' 条', style: 'bodySmall', color: cOnSurface }));
+        for (const row of importPreview.updated) {
+            rows.push(UI.Text({ text: '· ' + row.title, style: 'bodySmall', color: cDim }));
+            rows.push(UI.Text({ text: '原：' + row.before, style: 'bodySmall', color: cDim }));
+            rows.push(UI.Text({ text: '新：' + row.after, style: 'bodySmall', color: cOnSurface }));
+        }
+        rows.push(UI.Text({
+            text: '跳过 ' + importPreview.skipped.length + ' 条（标题重复）',
+            style: 'bodySmall',
+            color: cOnSurface,
+        }));
+        for (const title of importPreview.skipped) {
+            rows.push(UI.Text({ text: '· ' + title, style: 'bodySmall', color: cDim }));
+        }
+        if (!importPreview.added.length && !importPreview.updated.length && !importPreview.skipped.length) {
+            rows.push(UI.Text({ text: '没有变化', style: 'bodySmall', color: cDim }));
+        }
+        ioChildren.push(UI.Text({ text: '导入预览（确认后才会写入）', style: 'labelMedium', color: cPrimary }));
+        ioChildren.push(UI.ScrollArea({
+            axis: 'vertical',
+            height: 200,
+            content: UI.Column({ spacing: 6, content: rows }),
+        }));
+        ioChildren.push(UI.FlowRow({
+            spacing: 8,
+            runSpacing: 8,
+            fillMaxWidth: true,
+            content: [
+                UI.Button({ text: '确认导入', modifier: tap, onClick: confirmImport }),
+                UI.Button({ text: '取消', modifier: tap, onClick: cancelImport }),
+            ],
+        }));
+    }
+    blocks.push(section('导入导出', ioChildren, 'io'));
+    // 不常用区块统一放到底部；点过失效提醒行后，把「使用统计」临时挪到「管理片段」之前
+    // 注意：statsBlock 本来就在 advanced 里，这里必须「移动」而不是再插一份，
+    // 否则「使用统计」会渲染两次（契约骨架会重复，按契约意图「挪到前面」实现）。
+    if (statsPinned) {
+        const manageIndex = blocks.findIndex(item => item === manageBlock);
+        for (const item of advanced) {
+            if (item === statsBlock)
+                continue;
+            blocks.push(item);
+        }
+        if (manageIndex >= 0)
+            blocks.splice(manageIndex, 0, statsBlock);
+        else
+            blocks.push(statsBlock);
+    }
+    else {
+        for (const item of advanced)
+            blocks.push(item);
+    }
     blocks.push(UI.Text({
         text: '数据存在插件空间目录下的 prompt_bubbles/data.json；呈现方式重启后保持。',
         style: 'bodySmall',

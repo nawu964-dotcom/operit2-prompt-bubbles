@@ -64,6 +64,8 @@ export interface BubblesConfig {
   aiLength: 'short' | 'normal' | 'detail';
   /** 是否在气泡左侧显示分类色点（v1.4.0 新增，默认开）。 */
   showCategoryDot: boolean;
+  /** 是否在气泡右侧标出刚用过的片段（v1.5.0 新增，默认开）。 */
+  recentDot: boolean;
 }
 
 /** 存档根对象。 */
@@ -164,6 +166,7 @@ export function defaultConfig(): BubblesConfig {
     sortMode: 'manual',
     aiLength: 'normal',
     showCategoryDot: true,
+    recentDot: true,
   };
 }
 
@@ -400,6 +403,7 @@ export function normalizeData(raw: unknown): BubblesData {
       sortMode,
       aiLength,
       showCategoryDot: rawConfig.showCategoryDot !== false,
+      recentDot: rawConfig.recentDot !== false,
     },
   };
 }
@@ -1126,4 +1130,126 @@ export function rotateSnapshots(existing: number[], max = MAX_SNAPSHOTS): number
   const shifted = kept.map(n => n + 1).filter(n => n <= max);
   // 新的最新一份占用 1
   return [1].concat(shifted).sort((a, b) => a - b);
+}
+
+// ===== v1.5.0 新增纯函数 =====
+
+/**
+ * 克隆一条片段：紧跟原片段之后插入一条「（副本）」。
+ * 副本不继承使用记录与占位符记忆。
+ * @param data 存档
+ * @param id 原片段 id
+ * @returns 新存档；原片段不存在时原样返回（不抛错）
+ */
+export function cloneSnippet(data: BubblesData, id: string): BubblesData {
+  const next = normalizeData(data);
+  const index = next.snippets.findIndex(item => item.id === id);
+  if (index < 0) return next;
+
+  const origin = next.snippets[index];
+  const copy: Snippet = {
+    id: makeId(),
+    title: origin.title + '（副本）',
+    content: origin.content,
+    category: origin.category,
+    icon: origin.icon,
+    action: origin.action,
+    pinned: origin.pinned,
+    usedCount: 0,
+    lastUsedAt: 0,
+    history: [],
+    holderValues: {},
+  };
+  next.snippets.splice(index + 1, 0, copy);
+  return next;
+}
+
+/**
+ * 取最近用过的片段 id（按 lastUsedAt 倒序，最多 limit 个）。
+ * 从没用过（lastUsedAt 为 0）的不计入；lastUsedAt 相同按原顺序稳定。
+ * @param snippets 片段列表
+ * @param limit 最多取几个
+ * @returns 片段 id 数组
+ */
+export function recentUsedIds(snippets: Snippet[], limit = 3): string[] {
+  const list = (Array.isArray(snippets) ? snippets : []).filter(item => Number(item.lastUsedAt) > 0);
+  // Node 的 Array.prototype.sort 是稳定排序，同 lastUsedAt 保持原顺序
+  list.sort((a, b) => Number(b.lastUsedAt) - Number(a.lastUsedAt));
+  return list.slice(0, Math.max(0, limit)).map(item => item.id);
+}
+
+/** 导入预览：将被新增 / 覆盖 / 跳过的片段标题与前后对比。 */
+export interface ImportPreview {
+  added: string[];
+  updated: { title: string; before: string; after: string }[];
+  skipped: string[];
+}
+
+/**
+ * 计算导入预览（不落盘）。合并规则与 importPayload 的 merge 模式完全一致。
+ * @param data 当前存档
+ * @param text JSON 文本
+ * @returns 预览；解析失败时抛中文 Error
+ */
+export function computeImportPreview(data: BubblesData, text: string): ImportPreview {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(str(text));
+  } catch {
+    throw new Error('不是合法 JSON');
+  }
+
+  const obj = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
+  let incoming: unknown[] = [];
+  if (Array.isArray(parsed)) incoming = parsed;
+  else if (Array.isArray(obj.snippets)) incoming = obj.snippets as unknown[];
+  else if (Array.isArray(obj.items)) incoming = obj.items as unknown[];
+  if (!incoming.length) throw new Error('没有可导入的片段');
+
+  const existing = normalizeData(data).snippets.slice();
+  const added: string[] = [];
+  const updated: { title: string; before: string; after: string }[] = [];
+  const skipped: string[] = [];
+
+  incoming.map(normalizeSnippet).forEach(item => {
+    const byId = existing.findIndex(row => row.id === item.id);
+    if (byId >= 0) {
+      updated.push({
+        title: item.title,
+        before: existing[byId].content.slice(0, 80),
+        after: item.content.slice(0, 80),
+      });
+      existing[byId] = item;
+      return;
+    }
+    if (existing.some(row => row.title === item.title)) {
+      skipped.push(item.title);
+      return;
+    }
+    added.push(item.title);
+    existing.push(item);
+  });
+
+  return { added, updated, skipped };
+}
+
+/** 中日韩统一表意文字（用于估算 token）。 */
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+/**
+ * 粗估 token 数：中文 × 0.6 + 其他字符 × 0.35，四舍五入取整。
+ * @param text 文本
+ * @returns 估算 token 数；空串返回 0
+ */
+export function estimateTokens(text: string): number {
+  const value = str(text);
+  if (!value) return 0;
+  let cjk = 0;
+  let other = 0;
+  // for...of 按码点遍历，避免代理对把一个汉字算成两个字符
+  for (const ch of value) {
+    if (CJK_RE.test(ch)) cjk += 1;
+    else other += 1;
+  }
+  return Math.round(cjk * 0.6 + other * 0.35);
 }
