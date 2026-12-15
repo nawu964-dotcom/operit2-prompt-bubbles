@@ -19,6 +19,7 @@ import {
   trashSnippet,
   restoreTrashedSnippet,
   emptyTrash,
+  purgeTrash,
   unknownPlaceholders,
   usageByDay,
   setPinned,
@@ -956,7 +957,8 @@ function build(ctx: ComposeContext): unknown {
     const content = exportPayload(source, {
       includeHistory: exportOptions.history,
       includeHolderValues: exportOptions.holders,
-      includeChainsConfig: exportOptions.chains && exportOptions.config,
+      includeChains: exportOptions.chains,
+      includeConfig: exportOptions.config,
     });
     const saver = ctx.saveFile;
     if (!saver) {
@@ -1842,12 +1844,15 @@ function build(ctx: ComposeContext): unknown {
       UI.TextButton({ text: '回收站（' + trashItems.length + '）' + (trashOpen ? '　收起' : '　展开'), modifier: tap, onClick: () => setTrashOpen(!trashOpen) }),
       trashOpen ? UI.Column({ spacing: 6, content: trashItems.length ? trashItems.flatMap(row => [
         UI.Row({ spacing: 8, verticalAlignment: 'center', content: [
-          UI.Text({ text: row.item.title + ' · ' + new Date(row.deletedAt).toLocaleDateString(), style: 'bodySmall', color: cDim }),
+          UI.Text({ text: row.item.title + ' · ' + (row.deletedAt > 0 ? new Date(row.deletedAt).toLocaleDateString() : '时间未知'), style: 'bodySmall', color: cDim }),
           UI.TextButton({ text: '恢复', modifier: tap, onClick: () => persist(restoreTrashedSnippet(data, row.item.id), '已恢复：' + row.item.title) }),
           UI.TextButton({ text: '永久删除', modifier: tap, onClick: () => { if (pendingDelete !== 'purge:' + row.item.id) { setPendingDelete('purge:' + row.item.id); setNotice('再点一次「永久删除」确认'); return; } const next = normalizeData(data) as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }; next.trash = (next.trash || []).filter(entry => entry.item.id !== row.item.id); setPendingDelete(''); persist(next, '已永久删除：' + row.item.title); } }),
         ] }),
       ]) : [UI.Text({ text: '回收站为空', style: 'bodySmall', color: cDim })] }) : null,
-      trashOpen && trashItems.length ? UI.TextButton({ text: '清空回收站', modifier: tap, onClick: () => { if (pendingDelete !== 'purge:all') { setPendingDelete('purge:all'); setNotice('再点一次「清空回收站」确认'); return; } setPendingDelete(''); persist(emptyTrash(data), '已清空回收站'); } }) : null,
+      trashOpen && trashItems.length ? UI.Row({ spacing: 8, content: [
+        UI.TextButton({ text: '清理超过 30 天', modifier: tap, onClick: () => { const next = purgeTrash(data); const left = (next.trash || []).length; persist(next, left === trashItems.length ? '没有超过 30 天的条目' : '已清理 ' + (trashItems.length - left) + ' 条过期项'); } }),
+        UI.TextButton({ text: '清空回收站', modifier: tap, onClick: () => { if (pendingDelete !== 'purge:all') { setPendingDelete('purge:all'); setNotice('再点一次「清空回收站」确认'); return; } setPendingDelete(''); persist(emptyTrash(data), '已清空回收站'); } }),
+      ] }) : null,
     ] })
   );
   // ===== v1.4.0 新区块 =====

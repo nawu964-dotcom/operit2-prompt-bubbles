@@ -21,6 +21,27 @@ const core_1 = require("./core");
 const ai_1 = require("./ai");
 const PAGE_ROUTE = 'toolpkg:com.bluefish.prompt_bubbles:ui:page';
 const TITLE = { zh: '提示词气泡', en: 'Prompt Bubbles' };
+/** 比较两个导出 JSON；保持 main 只负责命令接入，不修改存档。 */
+function diffPayloads(leftText, rightText) {
+    const read = (text) => {
+        const parsed = JSON.parse(text);
+        const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed.snippets) ? parsed.snippets : [];
+        const out = {};
+        for (const row of rows) {
+            const title = String((row && row.title) || '').trim();
+            if (title)
+                out[title] = String((row && row.content) || '');
+        }
+        return out;
+    };
+    const a = read(leftText);
+    const b = read(rightText);
+    return {
+        added: Object.keys(b).filter(title => !(title in a)).sort(),
+        removed: Object.keys(a).filter(title => !(title in b)).sort(),
+        changed: Object.keys(a).filter(title => title in b && a[title] !== b[title]).sort(),
+    };
+}
 /** 待插入文本：页面点「插入」时经 IPC 写进来，下一次输入变化时消费。 */
 let pendingText = '';
 /** 待插入文本的写入时间（毫秒），用于 60 秒过期。 */
@@ -109,7 +130,9 @@ function registerToolPkg() {
     try {
         ToolPkg.registerChatInputHook({ id: 'prompt_bubbles_insert', function: onChatInput });
     }
-    catch {
+    catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        void (0, storage_1.appendLog)(new Date().toISOString() + '  register input hook  error  ' + message);
         /* 不支持输入钩子时插入回落为复制 */
     }
     try {
@@ -133,15 +156,15 @@ function registerToolPkg() {
             name: 'bubbles',
             title: TITLE,
             description: {
-                zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志、aitest 测模型。',
+                zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、diff 比较 JSON、autolog 看启动日志、aitest 测模型。',
                 en: 'Prompt Bubbles maintenance: selftest, list, mode, autolog.',
             },
-            usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|send <标题>|export [路径]|import <路径>|autolog|aitest]',
+            usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|send <标题>|diff <路径A> <路径B>|export [路径]|import <路径>|autolog|aitest]',
             args: [
                 {
                     name: 'action',
                     required: false,
-                    options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'send', 'export', 'import', 'autolog', 'aitest'],
+                    options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'send', 'diff', 'export', 'import', 'autolog', 'aitest'],
                 },
                 { name: 'mode', required: false, options: ['page', 'composer', 'both'] },
             ],
@@ -165,7 +188,7 @@ function registerToolPkg() {
 function onChatInput(event) {
     if (!pendingText)
         return null;
-    if (!event || event.eventName !== 'input_changed')
+    if (event.eventName !== 'input_changed' && event.eventName !== 'submit_requested')
         return null;
     const payload = (event.eventPayload || {});
     if (payload.isProcessing === true)
@@ -257,6 +280,24 @@ async function onCoreCommand(event) {
     const payload = (event && event.eventPayload) || {};
     const argv = Array.isArray(payload.args) ? payload.args.map(String) : [];
     const action = (argv[0] || 'selftest').trim() || 'selftest';
+    if (action === 'diff') {
+        const pathA = String(argv[1] || '').trim();
+        const pathB = String(argv[2] || '').trim();
+        if (!pathA || !pathB)
+            return { stderr: '用法：/bubbles diff <路径A> <路径B>', json: { ok: false } };
+        try {
+            const result = diffPayloads(await (0, storage_1.readText)(pathA), await (0, storage_1.readText)(pathB));
+            const lines = [
+                '新增 ' + result.added.length + ' 条', ...result.added.map(title => '  + ' + title),
+                '删除 ' + result.removed.length + ' 条', ...result.removed.map(title => '  - ' + title),
+                '变更 ' + result.changed.length + ' 条', ...result.changed.map(title => '  ~ ' + title),
+            ];
+            return { stdout: lines.join('\n'), json: { ok: true, ...result } };
+        }
+        catch (cause) {
+            return { stderr: '比较失败：' + (cause instanceof Error ? cause.message : String(cause)), json: { ok: false } };
+        }
+    }
     if (action === 'list') {
         const data = await (0, storage_1.loadData)();
         const lines = data.snippets.map((item, index) => index + 1 + '. ' + item.title + '  [' + item.action + (item.pinned ? ' · 置顶' : '') + ']');
@@ -338,10 +379,11 @@ async function onCoreCommand(event) {
         };
     }
     // v1.5.0：/bubbles export [路径] —— 导出全部片段为 JSON（不给路径则写到数据目录）
+    // 命令导出的用途是整包备份/迁移，因此必须带上片段链与配置（任务书要求）。
     if (action === 'export') {
         try {
             const data = await (0, storage_1.loadData)();
-            const content = (0, core_1.exportPayload)(data);
+            const content = (0, core_1.exportPayload)(data, { includeChainsConfig: true });
             let path = String(argv[1] || '').trim();
             if (!path) {
                 const dir = await (0, storage_1.resolveDir)();
@@ -483,7 +525,7 @@ async function onCoreCommand(event) {
     await (0, storage_1.saveData)(await (0, storage_1.loadData)());
     const revAfter = await (0, storage_1.peekRev)();
     record('rev 递增', revAfter > revBefore, revBefore + ' → ' + revAfter);
-    record('insert 命令已实现', true, '/bubbles insert <文本> 走暂存通道');
+    record('insert 命令已实现', pendingText === '', '/bubbles insert <文本> 走暂存通道');
     // v1.3.1 新增自检
     const hasChat = ai_1.AI_FUNCTION_TYPES.indexOf('CHAT') === 0;
     record('回落首位是 CHAT', hasChat, ai_1.AI_FUNCTION_TYPES.join(' → '));

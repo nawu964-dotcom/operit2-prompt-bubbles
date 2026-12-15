@@ -627,7 +627,11 @@ export interface ExportOptions {
   includeHistory?: boolean;
   /** 是否把每条片段的 holderValues 一并导出（默认不导，连键都不出现）。 */
   includeHolderValues?: boolean;
-  /** 是否把 chains 与 config 一并导出（默认不导）。 */
+  /** 是否把片段链一并导出（默认不导）。 */
+  includeChains?: boolean;
+  /** 是否把设置（config）一并导出（默认不导）。 */
+  includeConfig?: boolean;
+  /** 兼容旧调用：为 true 等价于同时勾选 chains 与 config。 */
   includeChainsConfig?: boolean;
 }
 
@@ -654,10 +658,10 @@ export function exportPayload(data: BubblesData, options: ExportOptions = {}): s
     exportedAt: new Date().toISOString(),
     snippets,
   };
-  if (options.includeChainsConfig === true) {
-    payload.chains = normalized.chains;
-    payload.config = normalized.config;
-  }
+  const withChains = options.includeChains === true || options.includeChainsConfig === true;
+  const withConfig = options.includeConfig === true || options.includeChainsConfig === true;
+  if (withChains) payload.chains = normalized.chains;
+  if (withConfig) payload.config = normalized.config;
   return JSON.stringify(payload, null, 2);
 }
 
@@ -703,6 +707,10 @@ export function importPayload(data: BubblesData, text: string, mode: 'overwrite'
   let skipped = 0;
   incoming.map(normalizeSnippet).forEach(item => {
     const byId = existing.findIndex(row => row.id === item.id);
+    if (byId >= 0 && mode === 'skip') {
+      skipped += 1;
+      return;
+    }
     if (byId >= 0 && mode === 'keepBoth') {
       const titleIndex = existing.findIndex(row => row.title === item.title);
       const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
@@ -740,7 +748,7 @@ export function trashSnippet(data: BubblesData, id: string, now = Date.now()): B
   const index = next.snippets.findIndex(item => item.id === id);
   if (index < 0) return next;
   const item = next.snippets.splice(index, 1)[0];
-  next.trash = (next.trash || []).concat([{ item, deletedAt: now }]).slice(-50);
+  next.trash = (next.trash || []).concat([{ item, deletedAt: now }]).sort((a, b) => a.deletedAt - b.deletedAt).slice(-50);
   return next;
 }
 
@@ -756,7 +764,7 @@ export function restoreTrashedSnippet(data: BubblesData, id: string): BubblesDat
 
 export function purgeTrash(data: BubblesData, now = Date.now()): BubblesData {
   const next = normalizeData(data) as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] };
-  next.trash = (next.trash || []).filter(row => now - row.deletedAt <= 30 * 86400000);
+  next.trash = (next.trash || []).filter(row => row.deletedAt <= 0 || now - row.deletedAt <= 30 * 86400000);
   return next;
 }
 
@@ -766,7 +774,7 @@ export function emptyTrash(data: BubblesData): BubblesData {
   return next;
 }
 
-export function unknownPlaceholders(content: string, known: string[] = ['日期', '时间']): string[] {
+export function unknownPlaceholders(content: string, known: string[] = ['日期', '时间', '对话标题']): string[] {
   const knownSet = new Set(known);
   return extractPlaceholders(content).filter(name => !knownSet.has(name));
 }
@@ -1318,6 +1326,10 @@ export function computeImportPreview(data: BubblesData, text: string, mode: 'ove
 
   incoming.map(normalizeSnippet).forEach(item => {
     const byId = existing.findIndex(row => row.id === item.id);
+    if (byId >= 0 && mode === 'skip') {
+      skipped.push(item.title);
+      return;
+    }
     if (byId >= 0 && mode === 'keepBoth') {
       const titleIndex = existing.findIndex(row => row.title === item.title);
       const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };

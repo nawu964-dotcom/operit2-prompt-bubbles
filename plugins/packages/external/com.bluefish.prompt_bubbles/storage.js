@@ -104,15 +104,7 @@ async function loadData() {
         return (0, core_1.defaultData)();
     }
 }
-/**
- * 写入存档（写前统一归一化，并让 rev 自增）。
- *
- * rev 是给气泡条轮询用的：管理页任何一次落盘都会让 rev 变大，
- * 气泡条发现 rev 变了就重新 loadData，不需要重启 Operit。
- * @param data 存档
- * @returns 归一化后的存档
- */
-async function saveData(data) {
+async function saveData(data, options = {}) {
     const dir = await resolveDir();
     const payload = (0, core_1.normalizeData)(data);
     // 先读回磁盘上的 rev，取两者较大值再 +1，避免并发写入时 rev 回退
@@ -127,7 +119,8 @@ async function saveData(data) {
     }
     payload.rev = Math.max(payload.rev, onDisk) + 1;
     // v1.4.0：写前先轮转一份快照。失败绝不阻塞正常保存。
-    await rotateSnapshot(dir);
+    if (options.snapshot !== false)
+        await rotateSnapshot(dir);
     await Tools.Files.write(dir + '/' + DATA_FILE, JSON.stringify(payload, null, 2));
     return payload;
 }
@@ -156,6 +149,11 @@ async function rotateSnapshot(dir) {
         }
         if (!current)
             return; // 还没有存档，不用留快照
+        try {
+            if (current === String((await readText(snapshotPath(dir, 1)) || '')).trim())
+                return;
+        }
+        catch { /* latest unreadable */ }
         // 从最旧往新挪，避免覆盖。每份单独容错：读不到就当这份不存在。
         for (let n = core_1.MAX_SNAPSHOTS - 1; n >= 1; n -= 1) {
             const from = snapshotPath(dir, n);
@@ -167,7 +165,7 @@ async function rotateSnapshot(dir) {
             catch {
                 text = '';
             }
-            if (!text)
+            if (!text || text === current)
                 continue;
             try {
                 await Tools.Files.write(to, text);
@@ -238,7 +236,8 @@ async function peekRev() {
         const text = (await readText(dir + '/' + DATA_FILE)).trim();
         if (!text)
             return -1;
-        return Number(JSON.parse(text).rev) || 0;
+        const match = text.match(/\"rev\"\s*:\s*(\d+)/);
+        return match ? Number(match[1]) : -1;
     }
     catch {
         return -1;

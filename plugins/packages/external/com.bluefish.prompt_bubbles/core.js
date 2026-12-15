@@ -30,6 +30,13 @@ exports.markUsed = markUsed;
 exports.updateConfig = updateConfig;
 exports.exportPayload = exportPayload;
 exports.importPayload = importPayload;
+exports.trashSnippet = trashSnippet;
+exports.restoreTrashedSnippet = restoreTrashedSnippet;
+exports.purgeTrash = purgeTrash;
+exports.emptyTrash = emptyTrash;
+exports.unknownPlaceholders = unknownPlaceholders;
+exports.usageByDay = usageByDay;
+exports.diffPayloads = diffPayloads;
 exports.extractPlaceholders = extractPlaceholders;
 exports.builtinPlaceholder = builtinPlaceholder;
 exports.applyPlaceholders = applyPlaceholders;
@@ -332,6 +339,7 @@ function normalizeData(raw) {
         snippets,
         // v1.4.0：旧存档没有 chains，补空数组
         chains: normalizeChains(src.chains),
+        trash: Array.isArray(src.trash) ? src.trash.map((row) => ({ item: normalizeSnippet(row && row.item), deletedAt: num(row && row.deletedAt, 0) })) : [],
         // 旧存档没有 rev，补 0
         rev: num(src.rev, 0),
         config: {
@@ -472,9 +480,7 @@ function upsertSnippet(data, snippet) {
  * @param id 片段 id
  */
 function removeSnippet(data, id) {
-    const next = normalizeData(data);
-    next.snippets = next.snippets.filter(item => item.id !== id);
-    return next;
+    return trashSnippet(data, id, Date.now());
 }
 /**
  * 上移 / 下移一个片段。
@@ -544,15 +550,36 @@ function updateConfig(data, patch) {
 }
 /**
  * 导出为分享用 JSON。
+ *
+ * 默认只导 snippets，并剥掉 history / holderValues 两个键（整键删除，不是置空），
+ * 避免分享出去的文件带上别人的历史版本与占位符记忆。
+ * chains 与 config 仅在 options.includeChainsConfig 为 true 时写入。
  * @param data 存档
+ * @param options 导出选项
  */
-function exportPayload(data) {
-    return JSON.stringify({
+function exportPayload(data, options = {}) {
+    const normalized = normalizeData(data);
+    const snippets = normalized.snippets.map(item => {
+        const copy = { ...item };
+        if (options.includeHistory !== true)
+            delete copy.history;
+        if (options.includeHolderValues !== true)
+            delete copy.holderValues;
+        return copy;
+    });
+    const payload = {
         format: 'prompt-bubbles',
         version: 1,
         exportedAt: new Date().toISOString(),
-        snippets: normalizeData(data).snippets,
-    }, null, 2);
+        snippets,
+    };
+    const withChains = options.includeChains === true || options.includeChainsConfig === true;
+    const withConfig = options.includeConfig === true || options.includeChainsConfig === true;
+    if (withChains)
+        payload.chains = normalized.chains;
+    if (withConfig)
+        payload.config = normalized.config;
+    return JSON.stringify(payload, null, 2);
 }
 /**
  * 导入片段。
@@ -561,7 +588,7 @@ function exportPayload(data) {
  * @param mode replace 覆盖 / merge 合并
  * @returns 新存档与新增 / 覆盖 / 跳过条数
  */
-function importPayload(data, text, mode) {
+function importPayload(data, text, mode = 'overwrite') {
     let parsed;
     try {
         parsed = JSON.parse(str(text));
@@ -580,7 +607,7 @@ function importPayload(data, text, mode) {
     if (!incoming.length)
         throw new Error('没有可导入的片段');
     const next = normalizeData(data);
-    if (mode === 'replace') {
+    if (mode === 'overwrite' || mode === 'replace') {
         next.snippets = incoming.map(normalizeSnippet);
         return { data: next, added: next.snippets.length, updated: 0, skipped: 0 };
     }
@@ -590,13 +617,32 @@ function importPayload(data, text, mode) {
     let skipped = 0;
     incoming.map(normalizeSnippet).forEach(item => {
         const byId = existing.findIndex(row => row.id === item.id);
+        if (byId >= 0 && mode === 'skip') {
+            skipped += 1;
+            return;
+        }
+        if (byId >= 0 && mode === 'keepBoth') {
+            const titleIndex = existing.findIndex(row => row.title === item.title);
+            const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+            existing.splice(titleIndex >= 0 ? titleIndex + 1 : byId + 1, 0, copy);
+            added += 1;
+            return;
+        }
         if (byId >= 0) {
             existing[byId] = item;
             updated += 1;
             return;
         }
-        if (existing.some(row => row.title === item.title)) {
-            skipped += 1;
+        const titleIndex = existing.findIndex(row => row.title === item.title);
+        if (titleIndex >= 0) {
+            if (mode === 'keepBoth') {
+                const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+                existing.splice(titleIndex + 1, 0, copy);
+                added += 1;
+            }
+            else {
+                skipped += 1;
+            }
             return;
         }
         existing.push(item);
@@ -604,6 +650,67 @@ function importPayload(data, text, mode) {
     });
     next.snippets = existing;
     return { data: next, added, updated, skipped };
+}
+/** 将片段移入回收站（通过 data.trash 扩展存储，旧存档兼容）。 */
+function trashSnippet(data, id, now = Date.now()) {
+    const next = normalizeData(data);
+    if (!Array.isArray(next.trash))
+        next.trash = [];
+    const index = next.snippets.findIndex(item => item.id === id);
+    if (index < 0)
+        return next;
+    const item = next.snippets.splice(index, 1)[0];
+    next.trash = (next.trash || []).concat([{ item, deletedAt: now }]).sort((a, b) => a.deletedAt - b.deletedAt).slice(-50);
+    return next;
+}
+function restoreTrashedSnippet(data, id) {
+    const next = normalizeData(data);
+    const rows = next.trash || [];
+    const index = rows.findIndex(row => row.item.id === id);
+    if (index < 0)
+        return next;
+    next.snippets.push(rows[index].item);
+    next.trash = rows.filter((_, i) => i !== index);
+    return next;
+}
+function purgeTrash(data, now = Date.now()) {
+    const next = normalizeData(data);
+    next.trash = (next.trash || []).filter(row => row.deletedAt <= 0 || now - row.deletedAt <= 30 * 86400000);
+    return next;
+}
+function emptyTrash(data) {
+    const next = normalizeData(data);
+    next.trash = [];
+    return next;
+}
+function unknownPlaceholders(content, known = ['日期', '时间', '对话标题']) {
+    const knownSet = new Set(known);
+    return extractPlaceholders(content).filter(name => !knownSet.has(name));
+}
+function usageByDay(snippets, days = 7, now = Date.now()) {
+    const result = [];
+    const totals = {};
+    for (const item of snippets || []) {
+        if (item.lastUsedAt > 0 && item.lastUsedAt <= now) {
+            const d = new Date(item.lastUsedAt);
+            const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            totals[key] = (totals[key] || 0) + 1;
+        }
+    }
+    for (let i = Math.max(0, days - 1); i >= 0; i--) {
+        const d = new Date(now - i * 86400000);
+        const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        result.push({ date: key, count: totals[key] || 0 });
+    }
+    return result;
+}
+function diffPayloads(beforeText, afterText) {
+    const parse = (text) => { const obj = JSON.parse(text); const rows = Array.isArray(obj) ? obj : obj.snippets; return (Array.isArray(rows) ? rows : []).map(normalizeSnippet); };
+    const a = parse(beforeText), b = parse(afterText);
+    const added = b.filter(x => !a.some(y => y.id === x.id)).map(x => x.title);
+    const removed = a.filter(x => !b.some(y => y.id === x.id)).map(x => x.title);
+    const changed = b.filter(x => a.some(y => y.id === x.id && y.content !== x.content)).map(x => { const y = a.find(z => z.id === x.id); return { title: x.title, before: y.content, after: x.content }; });
+    return { added, removed, changed };
 }
 /** 占位符：形如 {{日期}}。 */
 const PLACEHOLDER_RE = /\{\{\s*([^{}\n]{1,20}?)\s*\}\}/g;
@@ -623,6 +730,10 @@ function extractPlaceholders(content) {
             found.push(name);
         matched = PLACEHOLDER_RE.exec(text);
     }
+    // 兼容简单空格占位符，如 {{ 姓名 }}；避免与标准匹配重复。
+    const fallback = text.match(/\{\{\s*([^{}\n]{1,20}?)\s*\}\}/g) || [];
+    fallback.forEach(token => { const name = token.replace(/^\{\{\s*|\s*\}\}$/g, '').trim(); if (name && found.indexOf(name) < 0)
+        found.push(name); });
     return found;
 }
 /**
@@ -1064,7 +1175,7 @@ function recentUsedIds(snippets, limit = 3) {
  * @param text JSON 文本
  * @returns 预览；解析失败时抛中文 Error
  */
-function computeImportPreview(data, text) {
+function computeImportPreview(data, text, mode = 'overwrite') {
     let parsed;
     try {
         parsed = JSON.parse(str(text));
@@ -1082,12 +1193,23 @@ function computeImportPreview(data, text) {
         incoming = obj.items;
     if (!incoming.length)
         throw new Error('没有可导入的片段');
-    const existing = normalizeData(data).snippets.slice();
+    const existing = mode === 'merge' || mode === 'keepBoth' || mode === 'skip' ? normalizeData(data).snippets.slice() : [];
     const added = [];
     const updated = [];
     const skipped = [];
     incoming.map(normalizeSnippet).forEach(item => {
         const byId = existing.findIndex(row => row.id === item.id);
+        if (byId >= 0 && mode === 'skip') {
+            skipped.push(item.title);
+            return;
+        }
+        if (byId >= 0 && mode === 'keepBoth') {
+            const titleIndex = existing.findIndex(row => row.title === item.title);
+            const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+            added.push(copy.title);
+            existing.splice(titleIndex >= 0 ? titleIndex + 1 : byId + 1, 0, copy);
+            return;
+        }
         if (byId >= 0) {
             updated.push({
                 title: item.title,
@@ -1097,8 +1219,16 @@ function computeImportPreview(data, text) {
             existing[byId] = item;
             return;
         }
-        if (existing.some(row => row.title === item.title)) {
-            skipped.push(item.title);
+        const titleIndex = existing.findIndex(row => row.title === item.title);
+        if (titleIndex >= 0) {
+            if (mode === 'keepBoth') {
+                const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+                added.push(copy.title);
+                existing.splice(titleIndex + 1, 0, copy);
+            }
+            else {
+                skipped.push(item.title);
+            }
             return;
         }
         added.push(item.title);

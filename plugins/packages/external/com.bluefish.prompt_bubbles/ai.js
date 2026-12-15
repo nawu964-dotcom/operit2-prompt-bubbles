@@ -268,8 +268,11 @@ async function callModelAuto(system, user, prefer) {
         lastReason = result.reason || '未知错误';
         failures.push(fnType + '：' + lastReason);
         // 网络类失败：该功能位绑的 provider 整体不可用，继续换下一个即可
-        if (isNetworkFailure(lastReason))
+        if (isNetworkFailure(lastReason)) {
             networkDown += 1;
+            if (networkDown >= 2)
+                break;
+        }
     }
     // 全部失败时，把每个功能位的失败原因都带上——只报最后一个会误导（1.3.0 就是只报最后一个）
     const summary = networkDown === order.length
