@@ -647,7 +647,7 @@ test('1.5.0 computeImportPreview 与 importPayload 规则一致', () => {
     ],
   });
 
-  const preview = core.computeImportPreview(base, text);
+  const preview = core.computeImportPreview(base, text, 'merge');
   assert.deepStrictEqual(preview.added, ['丙']);
   assert.deepStrictEqual(preview.skipped, ['乙']);
   assert.strictEqual(preview.updated.length, 1);
@@ -712,4 +712,108 @@ test('1.5.0 estimateTokens 按公式粗估且单调不减', () => {
   // 中英混排按公式加权
   assert.strictEqual(core.estimateTokens('中a'), Math.round(1 * 0.6 + 1 * 0.35));
   assert.strictEqual(core.estimateTokens(null), 0, '非字符串输入不报错');
+});
+
+
+test('v1.5.0 exportPayload 默认只导片段，不携带 history / holderValues / chains / config', () => {
+  const data = core.defaultData();
+  data.chains = [{ id: 'c', title: '链', stepIds: [], icon: 'PlayArrow' }];
+  data.snippets = [
+    {
+      ...core.emptySnippet(),
+      id: 'with-memory',
+      title: '带记忆',
+      content: '{{主题}}',
+      history: [{ content: '旧正文', savedAt: 1 }],
+      holderValues: { 主题: '测试' },
+    },
+  ];
+
+  const payload = JSON.parse(core.exportPayload(data));
+  assert.strictEqual(payload.format, 'prompt-bubbles');
+  assert.strictEqual(payload.snippets.length, 1);
+  assert.strictEqual('chains' in payload, false, '默认不导出 chains');
+  assert.strictEqual('config' in payload, false, '默认不导出 config');
+  const row = payload.snippets[0];
+  assert.strictEqual('history' in row, false, '默认整键删掉 history，而不是置空');
+  assert.strictEqual('holderValues' in row, false, '默认整键删掉 holderValues，而不是置空');
+  assert.strictEqual(row.title, '带记忆');
+  assert.strictEqual(row.content, '{{主题}}');
+});
+
+test('v1.5.0 exportPayload 显式选项才带上 chains / config / history / holderValues', () => {
+  const data = core.defaultData();
+  data.chains = [{ id: 'c', title: '链', stepIds: [], icon: 'PlayArrow' }];
+  data.snippets = [
+    {
+      ...core.emptySnippet(),
+      id: 'with-memory',
+      title: '带记忆',
+      content: '{{主题}}',
+      history: [{ content: '旧正文', savedAt: 1 }],
+      holderValues: { 主题: '测试' },
+    },
+  ];
+
+  const chainsOnly = JSON.parse(core.exportPayload(data, { includeChainsConfig: true }));
+  assert.ok(Array.isArray(chainsOnly.chains), 'includeChainsConfig 为 true 要带 chains');
+  assert.ok(chainsOnly.config && chainsOnly.config.mode, 'includeChainsConfig 为 true 要带 config');
+  assert.strictEqual('history' in chainsOnly.snippets[0], false, '没开 includeHistory 仍要删 history');
+  assert.strictEqual('holderValues' in chainsOnly.snippets[0], false, '没开 includeHolderValues 仍要删 holderValues');
+
+  const full = JSON.parse(
+    core.exportPayload(data, { includeHistory: true, includeHolderValues: true, includeChainsConfig: true })
+  );
+  assert.strictEqual(full.snippets[0].history.length, 1, 'includeHistory 要保留历史');
+  assert.strictEqual(full.snippets[0].holderValues['主题'], '测试', 'includeHolderValues 要保留占位符记忆');
+  assert.ok(Array.isArray(full.chains));
+  assert.ok(full.config);
+});
+
+test('v1.5.0 分析辅助：unknownPlaceholders / usageByDay / diffPayloads', () => {
+  const data = core.defaultData();
+  const only = {
+    ...data,
+    snippets: [{ ...core.emptySnippet(), id: 'x', title: 'X', content: '{{主题}} {{日期}}' }],
+  };
+  assert.deepStrictEqual(core.unknownPlaceholders('{{主题}} {{日期}}'), ['主题'], '内置占位符不算未知');
+  assert.ok(Array.isArray(core.usageByDay(data.snippets)));
+  const diff = core.diffPayloads(JSON.stringify({ snippets: [] }), core.exportPayload(data));
+  assert.ok(diff.added.length > 0);
+});
+
+test('B14 import default overwrite and merge opt-in preview', () => {
+ const data = core.defaultData(); const text = JSON.stringify([{id:'new',title:'N',content:'x'}]);
+ const preview = core.computeImportPreview(data, text); assert.deepStrictEqual(preview.added, ['N']);
+ const merge = core.computeImportPreview(data, text, 'merge'); assert.deepStrictEqual(merge.added, ['N']);
+});
+
+test('v1.6 keepBoth inserts labeled copy; skip leaves title conflict untouched', () => {
+ const base=core.defaultData(); const original=base.snippets[0];
+ const payload=JSON.stringify({snippets:[{...original,id:'incoming',title:original.title,content:'imported'}]});
+ const both=core.importPayload(base,payload,'keepBoth');
+ const originalIndex=both.data.snippets.findIndex(x=>x.id===original.id);
+ assert.equal(both.data.snippets[originalIndex+1].title,original.title+'（导入版）');
+ const skipped=core.importPayload(base,payload,'skip'); assert.equal(skipped.skipped,1);
+});
+
+test('v1.6 removeSnippet trashes; trash capped and purge retains recent entries', () => {
+ let data=core.defaultData(); const id=data.snippets[0].id; data=core.removeSnippet(data,id); assert.ok(data.trash.some(x=>x.item.id===id));
+ const now=40*86400000; data.trash=Array.from({length:52},(_,i)=>({item:{...data.snippets[0],id:'t'+i},deletedAt:now-i}));
+ data=core.trashSnippet(data,data.snippets[0].id,now); assert.ok(data.trash.length<=50);
+ data=core.purgeTrash(data,now); assert.ok(data.trash.every(x=>now-x.deletedAt<=30*86400000));
+ data=core.emptyTrash(data); assert.equal(data.trash.length,0);
+});
+
+test('v1.6 analytics signatures return unknown names and count last-use events by date', () => {
+ assert.deepEqual(core.unknownPlaceholders('hi {{姓名}} {{日期}}'),['姓名']);
+ const now=new Date(2026,0,7,12).getTime(); const rows=core.usageByDay([{lastUsedAt:now,usedCount:99},{lastUsedAt:now-86400000,usedCount:4}],7,now);
+ assert.equal(rows.length,7); assert.equal(rows[6].date,new Date(now).getFullYear()+'-'+String(new Date(now).getMonth()+1).padStart(2,'0')+'-'+String(new Date(now).getDate()).padStart(2,'0')); assert.equal(rows[6].count,1); assert.equal(rows[5].count,1);
+});
+
+test('B8 trash restore purge', () => {
+ let data = core.defaultData(); const id=data.snippets[0].id;
+ data=core.trashSnippet(data,id,123); assert.ok(data.trash.length===1);
+ data=core.restoreTrashedSnippet(data,id); assert.ok(data.snippets.some(x=>x.id===id));
+ data=core.trashSnippet(data,id,123); data=core.purgeTrash(data); assert.deepStrictEqual(data.trash,[]);
 });

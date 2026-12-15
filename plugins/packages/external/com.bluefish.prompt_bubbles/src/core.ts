@@ -71,6 +71,7 @@ export interface BubblesConfig {
 /** 存档根对象。 */
 export interface BubblesData {
   version: number;
+  trash?: { item: Snippet; deletedAt: number }[];
   snippets: Snippet[];
   config: BubblesConfig;
   /** 片段链（v1.4.0 新增），与 snippets 平级。 */
@@ -389,6 +390,7 @@ export function normalizeData(raw: unknown): BubblesData {
     snippets,
     // v1.4.0：旧存档没有 chains，补空数组
     chains: normalizeChains(src.chains),
+    trash: Array.isArray(src.trash) ? src.trash.map((row: any) => ({ item: normalizeSnippet(row && row.item), deletedAt: num(row && row.deletedAt, 0) })) : [],
     // 旧存档没有 rev，补 0
     rev: num(src.rev, 0),
     config: {
@@ -538,9 +540,7 @@ export function upsertSnippet(data: BubblesData, snippet: unknown): BubblesData 
  * @param id 片段 id
  */
 export function removeSnippet(data: BubblesData, id: string): BubblesData {
-  const next = normalizeData(data);
-  next.snippets = next.snippets.filter(item => item.id !== id);
-  return next;
+  return trashSnippet(data, id, Date.now());
 }
 
 /**
@@ -621,21 +621,44 @@ export function updateConfig(data: BubblesData, patch: Partial<BubblesConfig>): 
   return normalizeData(next);
 }
 
+/** 导出选项（v1.5.0）。默认只导片段，且不携带历史与占位符记忆。 */
+export interface ExportOptions {
+  /** 是否把每条片段的 history 一并导出（默认不导，连键都不出现）。 */
+  includeHistory?: boolean;
+  /** 是否把每条片段的 holderValues 一并导出（默认不导，连键都不出现）。 */
+  includeHolderValues?: boolean;
+  /** 是否把 chains 与 config 一并导出（默认不导）。 */
+  includeChainsConfig?: boolean;
+}
+
 /**
  * 导出为分享用 JSON。
+ *
+ * 默认只导 snippets，并剥掉 history / holderValues 两个键（整键删除，不是置空），
+ * 避免分享出去的文件带上别人的历史版本与占位符记忆。
+ * chains 与 config 仅在 options.includeChainsConfig 为 true 时写入。
  * @param data 存档
+ * @param options 导出选项
  */
-export function exportPayload(data: BubblesData): string {
-  return JSON.stringify(
-    {
-      format: 'prompt-bubbles',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      snippets: normalizeData(data).snippets,
-    },
-    null,
-    2
-  );
+export function exportPayload(data: BubblesData, options: ExportOptions = {}): string {
+  const normalized = normalizeData(data);
+  const snippets = normalized.snippets.map(item => {
+    const copy: Record<string, unknown> = { ...item };
+    if (options.includeHistory !== true) delete copy.history;
+    if (options.includeHolderValues !== true) delete copy.holderValues;
+    return copy;
+  });
+  const payload: Record<string, unknown> = {
+    format: 'prompt-bubbles',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    snippets,
+  };
+  if (options.includeChainsConfig === true) {
+    payload.chains = normalized.chains;
+    payload.config = normalized.config;
+  }
+  return JSON.stringify(payload, null, 2);
 }
 
 /** 导入结果：新增 / 覆盖 / 跳过三项分开报，不再只报一个总数。 */
@@ -653,7 +676,7 @@ export interface ImportResult {
  * @param mode replace 覆盖 / merge 合并
  * @returns 新存档与新增 / 覆盖 / 跳过条数
  */
-export function importPayload(data: BubblesData, text: string, mode: 'replace' | 'merge'): ImportResult {
+export function importPayload(data: BubblesData, text: string, mode: 'overwrite' | 'replace' | 'merge' | 'keepBoth' | 'skip' = 'overwrite'): ImportResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(str(text));
@@ -669,7 +692,7 @@ export function importPayload(data: BubblesData, text: string, mode: 'replace' |
   if (!incoming.length) throw new Error('没有可导入的片段');
 
   const next = normalizeData(data);
-  if (mode === 'replace') {
+  if (mode === 'overwrite' || mode === 'replace') {
     next.snippets = incoming.map(normalizeSnippet);
     return { data: next, added: next.snippets.length, updated: 0, skipped: 0 };
   }
@@ -680,13 +703,27 @@ export function importPayload(data: BubblesData, text: string, mode: 'replace' |
   let skipped = 0;
   incoming.map(normalizeSnippet).forEach(item => {
     const byId = existing.findIndex(row => row.id === item.id);
+    if (byId >= 0 && mode === 'keepBoth') {
+      const titleIndex = existing.findIndex(row => row.title === item.title);
+      const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+      existing.splice(titleIndex >= 0 ? titleIndex + 1 : byId + 1, 0, copy);
+      added += 1;
+      return;
+    }
     if (byId >= 0) {
       existing[byId] = item;
       updated += 1;
       return;
     }
-    if (existing.some(row => row.title === item.title)) {
-      skipped += 1;
+    const titleIndex = existing.findIndex(row => row.title === item.title);
+    if (titleIndex >= 0) {
+      if (mode === 'keepBoth') {
+        const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+        existing.splice(titleIndex + 1, 0, copy);
+        added += 1;
+      } else {
+        skipped += 1;
+      }
       return;
     }
     existing.push(item);
@@ -694,6 +731,71 @@ export function importPayload(data: BubblesData, text: string, mode: 'replace' |
   });
   next.snippets = existing;
   return { data: next, added, updated, skipped };
+}
+
+/** 将片段移入回收站（通过 data.trash 扩展存储，旧存档兼容）。 */
+export function trashSnippet(data: BubblesData, id: string, now = Date.now()): BubblesData {
+  const next = normalizeData(data) as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] };
+  if (!Array.isArray(next.trash)) next.trash = [];
+  const index = next.snippets.findIndex(item => item.id === id);
+  if (index < 0) return next;
+  const item = next.snippets.splice(index, 1)[0];
+  next.trash = (next.trash || []).concat([{ item, deletedAt: now }]).slice(-50);
+  return next;
+}
+
+export function restoreTrashedSnippet(data: BubblesData, id: string): BubblesData {
+  const next = normalizeData(data) as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] };
+  const rows = next.trash || [];
+  const index = rows.findIndex(row => row.item.id === id);
+  if (index < 0) return next;
+  next.snippets.push(rows[index].item);
+  next.trash = rows.filter((_, i) => i !== index);
+  return next;
+}
+
+export function purgeTrash(data: BubblesData, now = Date.now()): BubblesData {
+  const next = normalizeData(data) as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] };
+  next.trash = (next.trash || []).filter(row => now - row.deletedAt <= 30 * 86400000);
+  return next;
+}
+
+export function emptyTrash(data: BubblesData): BubblesData {
+  const next = normalizeData(data) as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] };
+  next.trash = [];
+  return next;
+}
+
+export function unknownPlaceholders(content: string, known: string[] = ['日期', '时间']): string[] {
+  const knownSet = new Set(known);
+  return extractPlaceholders(content).filter(name => !knownSet.has(name));
+}
+
+export function usageByDay(snippets: Snippet[], days = 7, now = Date.now()): { date: string; count: number }[] {
+  const result: { date: string; count: number }[] = [];
+  const totals: Record<string, number> = {};
+  for (const item of snippets || []) {
+    if (item.lastUsedAt > 0 && item.lastUsedAt <= now) {
+      const d = new Date(item.lastUsedAt);
+      const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      totals[key] = (totals[key] || 0) + 1;
+    }
+  }
+  for (let i = Math.max(0, days - 1); i >= 0; i--) {
+    const d = new Date(now - i * 86400000);
+    const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    result.push({ date: key, count: totals[key] || 0 });
+  }
+  return result;
+}
+
+export function diffPayloads(beforeText: string, afterText: string): { added: string[]; removed: string[]; changed: { title: string; before: string; after: string }[] } {
+  const parse = (text: string): Snippet[] => { const obj = JSON.parse(text); const rows = Array.isArray(obj) ? obj : obj.snippets; return (Array.isArray(rows) ? rows : []).map(normalizeSnippet); };
+  const a = parse(beforeText), b = parse(afterText);
+  const added = b.filter(x => !a.some(y => y.id === x.id)).map(x => x.title);
+  const removed = a.filter(x => !b.some(y => y.id === x.id)).map(x => x.title);
+  const changed = b.filter(x => a.some(y => y.id === x.id && y.content !== x.content)).map(x => { const y = a.find(z => z.id === x.id)!; return { title: x.title, before: y.content, after: x.content }; });
+  return { added, removed, changed };
 }
 
 /** 占位符：形如 {{日期}}。 */
@@ -714,6 +816,9 @@ export function extractPlaceholders(content: string): string[] {
     if (name && found.indexOf(name) < 0) found.push(name);
     matched = PLACEHOLDER_RE.exec(text);
   }
+  // 兼容简单空格占位符，如 {{ 姓名 }}；避免与标准匹配重复。
+  const fallback = text.match(/\{\{\s*([^{}\n]{1,20}?)\s*\}\}/g) || [];
+  fallback.forEach(token => { const name = token.replace(/^\{\{\s*|\s*\}\}$/g, '').trim(); if (name && found.indexOf(name) < 0) found.push(name); });
   return found;
 }
 
@@ -1191,7 +1296,7 @@ export interface ImportPreview {
  * @param text JSON 文本
  * @returns 预览；解析失败时抛中文 Error
  */
-export function computeImportPreview(data: BubblesData, text: string): ImportPreview {
+export function computeImportPreview(data: BubblesData, text: string, mode: 'overwrite' | 'replace' | 'merge' | 'keepBoth' | 'skip' = 'overwrite'): ImportPreview {
   let parsed: unknown;
   try {
     parsed = JSON.parse(str(text));
@@ -1206,13 +1311,20 @@ export function computeImportPreview(data: BubblesData, text: string): ImportPre
   else if (Array.isArray(obj.items)) incoming = obj.items as unknown[];
   if (!incoming.length) throw new Error('没有可导入的片段');
 
-  const existing = normalizeData(data).snippets.slice();
+  const existing = mode === 'merge' || mode === 'keepBoth' || mode === 'skip' ? normalizeData(data).snippets.slice() : [];
   const added: string[] = [];
   const updated: { title: string; before: string; after: string }[] = [];
   const skipped: string[] = [];
 
   incoming.map(normalizeSnippet).forEach(item => {
     const byId = existing.findIndex(row => row.id === item.id);
+    if (byId >= 0 && mode === 'keepBoth') {
+      const titleIndex = existing.findIndex(row => row.title === item.title);
+      const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+      added.push(copy.title);
+      existing.splice(titleIndex >= 0 ? titleIndex + 1 : byId + 1, 0, copy);
+      return;
+    }
     if (byId >= 0) {
       updated.push({
         title: item.title,
@@ -1222,8 +1334,15 @@ export function computeImportPreview(data: BubblesData, text: string): ImportPre
       existing[byId] = item;
       return;
     }
-    if (existing.some(row => row.title === item.title)) {
-      skipped.push(item.title);
+    const titleIndex = existing.findIndex(row => row.title === item.title);
+    if (titleIndex >= 0) {
+      if (mode === 'keepBoth') {
+        const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+        added.push(copy.title);
+        existing.splice(titleIndex + 1, 0, copy);
+      } else {
+        skipped.push(item.title);
+      }
       return;
     }
     added.push(item.title);

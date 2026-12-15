@@ -212,13 +212,15 @@ function build(ctx: ComposeContext): unknown {
 
   const toast = data.config.showToast !== false;
 
-  /** 记一次使用并落盘（usedCount / lastUsedAt）。 */
+  /** 记一次使用并落盘；同一气泡条内严格串行，避免并发 saveData 覆盖 rev。 */
+  let touchChain: Promise<void> = Promise.resolve();
   function touch(id: string): void {
-    if (!data) return;
-    const next = markUsed(data, id);
-    setData(next);
-    saveData(next)
-      .then(saved => {
+    touchChain = touchChain
+      .then(async () => {
+        const latest = await loadData();
+        const next = markUsed(latest, id);
+        setData(next);
+        const saved = await saveData(next);
         knownRev.current = saved.rev;
       })
       .catch(() => undefined);
@@ -573,6 +575,17 @@ function build(ctx: ComposeContext): unknown {
                     writeDraft({ title: t.title, content: t.content })
                       .then(ok => setNotice(ok ? '已送去编辑：点侧边栏「提示词气泡」继续' : '送去编辑失败'))
                       .catch(() => setNotice('送去编辑失败'));
+                  },
+                }),
+                UI.Button({
+                  text: '另存为新片段',
+                  modifier: tap,
+                  onClick: () => {
+                    const t = menuFor;
+                    setMenuFor(null);
+                    writeDraft({ title: t.title + '（副本）', content: t.content })
+                      .then(ok => setNotice(ok ? '已另存为草稿：' + t.title + '（副本）' : '另存失败'))
+                      .catch(() => setNotice('另存失败'));
                   },
                 }),
                 UI.Button({ text: '关闭', modifier: tap, onClick: () => setMenuFor(null) }),

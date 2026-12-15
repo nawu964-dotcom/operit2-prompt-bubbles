@@ -15,8 +15,12 @@ import {
   contentExcerpt,
   categoriesOf,
   categoryColor,
-  removeSnippet,
   cloneSnippet,
+  trashSnippet,
+  restoreTrashedSnippet,
+  emptyTrash,
+  unknownPlaceholders,
+  usageByDay,
   setPinned,
   moveSnippet,
   upsertSnippet,
@@ -175,7 +179,16 @@ function build(ctx: ComposeContext): unknown {
     updated: { title: string; before: string; after: string }[];
     skipped: string[];
     payload: string;
+    mode: 'overwrite' | 'keepBoth' | 'skip';
   } | null>('importPreview', null);
+  /** 导入冲突策略。 */
+  const [importMode, setImportMode] = ctx.useState<'overwrite' | 'keepBoth' | 'skip'>('importMode', 'overwrite');
+  /** 导出包含项；片段、链、配置默认勾选，敏感附属数据默认关闭。 */
+  const [exportOptions, setExportOptions] = ctx.useState<{ snippets: boolean; chains: boolean; config: boolean; history: boolean; holders: boolean }>('exportOptions', { snippets: true, chains: true, config: true, history: false, holders: false });
+  /** 回收站折叠状态。 */
+  const [trashOpen, setTrashOpen] = ctx.useState<boolean>('trashOpen', false);
+  /** 串行持久化队列，避免快速连续写入相互覆盖。 */
+  const saveQueue = ctx.useRef<Promise<void>>('saveQueue', Promise.resolve());
 
   // ===== v1.4.2 新增状态 =====
   /** 编辑视图退出确认：'exit' 表示正在问「要不要丢弃改动」。 */
@@ -281,9 +294,18 @@ function build(ctx: ComposeContext): unknown {
    * @param hint 提示语
    */
   function persist(next: BubblesData, hint?: string): void {
+    // 抓取本次点击时的基准和目标；队列执行时以最新落盘数据合并差异。
+    const base = data;
     setData(next);
-    saveData(next)
-      .then(() => {
+    saveQueue.current = saveQueue.current
+      .catch(() => undefined)
+      .then(() => loadData())
+      .then(latest => {
+        const merged = mergeRapidUpdate(latest, base, next);
+        return saveData(merged);
+      })
+      .then(saved => {
+        setData(saved);
         if (hint) setNotice(hint);
       })
       .catch((cause: unknown) => {
@@ -291,12 +313,33 @@ function build(ctx: ComposeContext): unknown {
       });
   }
 
-  /** 记一次使用并落盘。 */
+  /** 在最新落盘存档上仅应用本次相对旧页面快照的变化。 */
+  function mergeRapidUpdate(latest: BubblesData, base: BubblesData, requested: BubblesData): BubblesData {
+    const merged = normalizeData(latest);
+    const before = normalizeData(base);
+    const after = normalizeData(requested);
+    const ids = new Set(before.snippets.map(item => item.id).concat(after.snippets.map(item => item.id)));
+    ids.forEach(id => {
+      const oldItem = before.snippets.find(item => item.id === id);
+      const newItem = after.snippets.find(item => item.id === id);
+      if (JSON.stringify(oldItem) === JSON.stringify(newItem)) return;
+      const index = merged.snippets.findIndex(item => item.id === id);
+      if (!newItem) { if (index >= 0) merged.snippets.splice(index, 1); }
+      else if (index >= 0) merged.snippets[index] = newItem;
+      else merged.snippets.push(newItem);
+    });
+    if (JSON.stringify(before.chains) !== JSON.stringify(after.chains)) merged.chains = after.chains;
+    if (JSON.stringify(before.config) !== JSON.stringify(after.config)) merged.config = after.config;
+    const oldTrash = (base as BubblesData & { trash?: unknown }).trash;
+    const newTrash = (requested as BubblesData & { trash?: unknown }).trash;
+    if (JSON.stringify(oldTrash) !== JSON.stringify(newTrash)) (merged as BubblesData & { trash?: unknown }).trash = newTrash;
+    return merged;
+  }
+
+  /** 记一次使用并通过同一串行队列落盘。 */
   function touch(id: string): void {
     if (!data) return;
-    const next = markUsed(data, id);
-    setData(next);
-    saveData(next).catch(() => undefined);
+    persist(markUsed(data, id));
   }
 
   // ===== v1.4.0 处理函数 =====
@@ -832,7 +875,7 @@ function build(ctx: ComposeContext): unknown {
    * @param item 片段
    */
   function deleteItem(item: Snippet): void {
-    persist(removeSnippet(data, item.id), '已删除：' + item.title);
+    persist(trashSnippet(data, item.id), '已移入回收站：' + item.title);
     if (editing === item.id) discardEdit();
   }
 
@@ -907,7 +950,14 @@ function build(ctx: ComposeContext): unknown {
   }
 
   function doExport(): void {
-    const content = exportPayload(data);
+    // v1.5.0：裁剪交给 core 的导出选项，页面不再手工拆 JSON。
+    // 勾了「片段」才导片段；链与配置合并成一个开关，两个都勾才带上。
+    const source = exportOptions.snippets ? data : { ...data, snippets: [] };
+    const content = exportPayload(source, {
+      includeHistory: exportOptions.history,
+      includeHolderValues: exportOptions.holders,
+      includeChainsConfig: exportOptions.chains && exportOptions.config,
+    });
     const saver = ctx.saveFile;
     if (!saver) {
       Tools.System.setClipboardText(content)
@@ -947,8 +997,8 @@ function build(ctx: ComposeContext): unknown {
         }
         return readText(file.path).then(text => {
           // v1.5.0：只算预览、不落盘，确认后才写入
-          const preview = computeImportPreview(data, text);
-          setImportPreview({ ...preview, payload: text });
+          const preview = previewForImport(text, importMode);
+          setImportPreview({ ...preview, payload: text, mode: importMode });
           setError('');
           setNotice('');
           return null;
@@ -960,10 +1010,15 @@ function build(ctx: ComposeContext): unknown {
       });
   }
 
+  /** 页面策略直接传给 core，三种策略分别执行。 */
+  function previewForImport(text: string, mode: 'overwrite' | 'keepBoth' | 'skip') { return computeImportPreview(data, text, mode); }
+
+  function applyImport(text: string, mode: 'overwrite' | 'keepBoth' | 'skip') { return importPayload(data, text, mode); }
+
   /** 确认导入：真的落盘。 */
   function confirmImport(): void {
     if (!importPreview) return;
-    const result = importPayload(data, importPreview.payload, 'merge');
+    const result = applyImport(importPreview.payload, importPreview.mode);
     setImportPreview(null);
     persist(result.data, '已导入：新增 ' + result.added + ' / 覆盖 ' + result.updated + ' / 跳过 ' + result.skipped);
   }
@@ -1651,6 +1706,8 @@ function build(ctx: ComposeContext): unknown {
   // 管理列表
   // v1.5.0：使用统计要在「管理片段」标题下先放一行失效提醒，所以先算好 report
   const report = usageReport(data);
+  const unknownById: Record<string, string[]> = {};
+  data.snippets.forEach(item => { unknownById[item.id] = unknownPlaceholders(item.content); });
   const listChildren: unknown[] = [];
   // v1.5.0 修复：这行原本是裸 Text 加 clickable，没有任何可点的视觉暗示，
   // 用户根本不知道它能点。改用 TextButton并在文案里写明动作；
@@ -1713,6 +1770,9 @@ function build(ctx: ComposeContext): unknown {
                 style: 'bodySmall',
                 color: cDim,
               }),
+              unknownById[item.id] && unknownById[item.id].length
+                ? UI.Text({ text: '⚠ 未定义占位符：' + unknownById[item.id].join('、'), style: 'bodySmall', color: cError })
+                : null,
               UI.Row({
                 spacing: 8,
                 verticalAlignment: 'center',
@@ -1776,6 +1836,20 @@ function build(ctx: ComposeContext): unknown {
       );
     });
   }
+  const trashItems = ((data as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }).trash || []);
+  listChildren.push(
+    UI.Column({ spacing: 6, content: [
+      UI.TextButton({ text: '回收站（' + trashItems.length + '）' + (trashOpen ? '　收起' : '　展开'), modifier: tap, onClick: () => setTrashOpen(!trashOpen) }),
+      trashOpen ? UI.Column({ spacing: 6, content: trashItems.length ? trashItems.flatMap(row => [
+        UI.Row({ spacing: 8, verticalAlignment: 'center', content: [
+          UI.Text({ text: row.item.title + ' · ' + new Date(row.deletedAt).toLocaleDateString(), style: 'bodySmall', color: cDim }),
+          UI.TextButton({ text: '恢复', modifier: tap, onClick: () => persist(restoreTrashedSnippet(data, row.item.id), '已恢复：' + row.item.title) }),
+          UI.TextButton({ text: '永久删除', modifier: tap, onClick: () => { if (pendingDelete !== 'purge:' + row.item.id) { setPendingDelete('purge:' + row.item.id); setNotice('再点一次「永久删除」确认'); return; } const next = normalizeData(data) as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }; next.trash = (next.trash || []).filter(entry => entry.item.id !== row.item.id); setPendingDelete(''); persist(next, '已永久删除：' + row.item.title); } }),
+        ] }),
+      ]) : [UI.Text({ text: '回收站为空', style: 'bodySmall', color: cDim })] }) : null,
+      trashOpen && trashItems.length ? UI.TextButton({ text: '清空回收站', modifier: tap, onClick: () => { if (pendingDelete !== 'purge:all') { setPendingDelete('purge:all'); setNotice('再点一次「清空回收站」确认'); return; } setPendingDelete(''); persist(emptyTrash(data), '已清空回收站'); } }) : null,
+    ] })
+  );
   // ===== v1.4.0 新区块 =====
 
   // 「帮我改」面板
@@ -2009,6 +2083,11 @@ function build(ctx: ComposeContext): unknown {
       style: 'bodySmall',
       color: cPrimary,
     }),
+    ...usageByDay(data.snippets, 7).map(row => {
+      const max = Math.max(1, ...usageByDay(data.snippets, 7).map(day => day.count));
+      const bar = '█'.repeat(Math.max(0, Math.round((row.count / max) * 12))) || '·';
+      return UI.Text({ text: row.date.slice(5) + '  ' + bar + '  ' + row.count, style: 'bodySmall', color: cDim });
+    }),
     UI.Text({ text: '从未用过（建议删）：' + report.neverUsed.length + ' 条', style: 'bodySmall', color: cOnSurface }),
     ...report.neverUsed.slice(0, 5).map(item =>
       UI.Row({
@@ -2156,10 +2235,28 @@ function build(ctx: ComposeContext): unknown {
   // 导入导出
   const ioChildren: unknown[] = [
     UI.Text({
-      text: '导出是一份带 format/version 的 JSON，可直接分享；导入按标题去重合并，同 id 覆盖。',
+      text: '导出是一份带 format/version 的 JSON，可直接分享。',
       style: 'bodySmall',
       color: cDim,
     }),
+    ...([
+      { key: 'snippets', label: '片段', defaultValue: true },
+      { key: 'chains', label: '链', defaultValue: true },
+      { key: 'config', label: '配置', defaultValue: true },
+      { key: 'history', label: '历史版本', defaultValue: false },
+      { key: 'holders', label: '占位符记忆', defaultValue: false },
+    ].map(option =>
+      UI.Row({ spacing: 10, verticalAlignment: 'center', content: [
+        UI.Checkbox({ checked: exportOptions[option.key as keyof typeof exportOptions], onCheckedChange: (value: boolean) => setExportOptions({ ...exportOptions, [option.key]: value }) }),
+        UI.Text({ text: option.label, style: 'bodySmall', color: cOnSurface }),
+      ] })
+    )),
+    UI.Text({ text: '导入冲突策略', style: 'labelMedium', color: cOnSurface }),
+    UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true, content: (['overwrite', 'keepBoth', 'skip'] as const).map(mode =>
+      mode === importMode
+        ? UI.Button({ text: mode === 'overwrite' ? '覆盖' : mode === 'keepBoth' ? '保留两份' : '跳过', modifier: tap, onClick: () => setImportMode(mode) })
+        : UI.OutlinedButton({ content: UI.Text({ text: mode === 'overwrite' ? '覆盖' : mode === 'keepBoth' ? '保留两份' : '跳过' }), modifier: tap, onClick: () => setImportMode(mode) })
+    ) }),
     UI.FlowRow({
       spacing: 8,
       runSpacing: 8,

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "api_version": "2.0.0",
+  "toolpkg_id": "com.bluefish.prompt_bubbles",
+  "version": "1.1.0",
+  "version_name": "1.1.0",
+  "author": [
+    "蓝色大肥鱼"
+  ],
+  "main": "main.js",
+  "display_name": {
+    "zh": "提示词气泡",
+    "en": "Prompt Bubbles"
+  },
+  "description": {
+    "zh": "把常用提示词存成胶囊气泡，点一下就用：侧边栏页面里一排气泡点一下即复制/插入/发送，气泡条也能直接内嵌在聊天输入框上方，不用任何悬浮权限。支持分类、置顶、搜索与 JSON 导入导出。",
+    "en": "Save frequently used prompts as capsule bubbles and use them in one tap. Bubbles live in a sidebar page or as a draggable system overlay; snippets support categories, pinning, search and JSON import/export."
+  },
+  "enabled_by_default": false,
+  "subpackages": []
+}

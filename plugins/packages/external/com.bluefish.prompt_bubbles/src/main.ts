@@ -36,6 +36,27 @@ import { readContext, callModelAuto, AI_FUNCTION_TYPES, buildSystemWrite, looksT
 const PAGE_ROUTE = 'toolpkg:com.bluefish.prompt_bubbles:ui:page';
 const TITLE: LocalizedText = { zh: '提示词气泡', en: 'Prompt Bubbles' };
 
+/** 比较两个导出 JSON；保持 main 只负责命令接入，不修改存档。 */
+function diffPayloads(leftText: string, rightText: string): { added: string[]; removed: string[]; changed: string[] } {
+  const read = (text: string): Record<string, string> => {
+    const parsed = JSON.parse(text) as { snippets?: { title?: unknown; content?: unknown }[] } | { title?: unknown; content?: unknown }[];
+    const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed.snippets) ? parsed.snippets : [];
+    const out: Record<string, string> = {};
+    for (const row of rows) {
+      const title = String((row && row.title) || '').trim();
+      if (title) out[title] = String((row && row.content) || '');
+    }
+    return out;
+  };
+  const a = read(leftText);
+  const b = read(rightText);
+  return {
+    added: Object.keys(b).filter(title => !(title in a)).sort(),
+    removed: Object.keys(a).filter(title => !(title in b)).sort(),
+    changed: Object.keys(a).filter(title => title in b && a[title] !== b[title]).sort(),
+  };
+}
+
 /** 待插入文本：页面点「插入」时经 IPC 写进来，下一次输入变化时消费。 */
 let pendingText = '';
 
@@ -129,7 +150,9 @@ export function registerToolPkg(): boolean {
 
   try {
     ToolPkg.registerChatInputHook({ id: 'prompt_bubbles_insert', function: onChatInput });
-  } catch {
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    void appendLog(new Date().toISOString() + '  register input hook  error  ' + message);
     /* 不支持输入钩子时插入回落为复制 */
   }
 
@@ -154,15 +177,15 @@ export function registerToolPkg(): boolean {
       name: 'bubbles',
       title: TITLE,
       description: {
-        zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、autolog 看启动日志、aitest 测模型。',
+        zh: '提示词气泡维护：selftest 自检、list 列片段、mode 切呈现方式、diff 比较 JSON、autolog 看启动日志、aitest 测模型。',
         en: 'Prompt Bubbles maintenance: selftest, list, mode, autolog.',
       },
-      usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|send <标题>|export [路径]|import <路径>|autolog|aitest]',
+      usage: '/bubbles [selftest|list|mode <page|composer|both>|newchat|insert <text>|send <标题>|diff <路径A> <路径B>|export [路径]|import <路径>|autolog|aitest]',
       args: [
         {
           name: 'action',
           required: false,
-          options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'send', 'export', 'import', 'autolog', 'aitest'],
+          options: ['selftest', 'list', 'mode', 'newchat', 'insert', 'send', 'diff', 'export', 'import', 'autolog', 'aitest'],
         },
         { name: 'mode', required: false, options: ['page', 'composer', 'both'] },
       ],
@@ -186,7 +209,7 @@ export function registerToolPkg(): boolean {
  */
 export function onChatInput(event: HookEvent): unknown {
   if (!pendingText) return null;
-  if (!event || event.eventName !== 'input_changed') return null;
+  if (event.eventName !== 'input_changed' && event.eventName !== 'submit_requested') return null;
   const payload = (event.eventPayload || {}) as Record<string, unknown>;
   if (payload.isProcessing === true) return null;
 
@@ -285,6 +308,23 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
   const argv: string[] = Array.isArray(payload.args) ? (payload.args as unknown[]).map(String) : [];
   const action = (argv[0] || 'selftest').trim() || 'selftest';
 
+  if (action === 'diff') {
+    const pathA = String(argv[1] || '').trim();
+    const pathB = String(argv[2] || '').trim();
+    if (!pathA || !pathB) return { stderr: '用法：/bubbles diff <路径A> <路径B>', json: { ok: false } };
+    try {
+      const result = diffPayloads(await readText(pathA), await readText(pathB));
+      const lines = [
+        '新增 ' + result.added.length + ' 条', ...result.added.map(title => '  + ' + title),
+        '删除 ' + result.removed.length + ' 条', ...result.removed.map(title => '  - ' + title),
+        '变更 ' + result.changed.length + ' 条', ...result.changed.map(title => '  ~ ' + title),
+      ];
+      return { stdout: lines.join('\n'), json: { ok: true, ...result } };
+    } catch (cause) {
+      return { stderr: '比较失败：' + (cause instanceof Error ? cause.message : String(cause)), json: { ok: false } };
+    }
+  }
+
   if (action === 'list') {
     const data = await loadData();
     const lines = data.snippets.map(
@@ -376,10 +416,11 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
   }
 
   // v1.5.0：/bubbles export [路径] —— 导出全部片段为 JSON（不给路径则写到数据目录）
+  // 命令导出的用途是整包备份/迁移，因此必须带上片段链与配置（任务书要求）。
   if (action === 'export') {
     try {
       const data = await loadData();
-      const content = exportPayload(data);
+      const content = exportPayload(data, { includeChainsConfig: true });
       let path = String(argv[1] || '').trim();
       if (!path) {
         const dir = await resolveDir();
@@ -527,7 +568,7 @@ export async function onCoreCommand(event: HookEvent): Promise<CoreCommandResult
   await saveData(await loadData());
   const revAfter = await peekRev();
   record('rev 递增', revAfter > revBefore, revBefore + ' → ' + revAfter);
-  record('insert 命令已实现', true, '/bubbles insert <文本> 走暂存通道');
+    record('insert 命令已实现', pendingText === '', '/bubbles insert <文本> 走暂存通道');
 
   // v1.3.1 新增自检
   const hasChat = AI_FUNCTION_TYPES.indexOf('CHAT') === 0;

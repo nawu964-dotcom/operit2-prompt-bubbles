@@ -1,0 +1,47 @@
+{
+  "name": "operit-prompt-bubbles",
+  "version": "1.1.0",
+  "private": true,
+  "description": "把常用提示词存成气泡，点一下就用。Operit ToolPkg 插件（页面 + 聊天输入框上方内嵌）。",
+  "keywords": [
+    "operit",
+    "toolpkg",
+    "plugin",
+    "prompt",
+    "snippet",
+    "prompt-manager"
+  ],
+  "author": "蓝色大肥鱼",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/<your-name>/operit-prompt-bubbles.git"
+  },
+  "homepage": "https://github.com/<your-name>/operit-prompt-bubbles#readme",
+  "bugs": {
+    "url": "https://github.com/<your-name>/operit-prompt-bubbles/issues"
+  },
+  "operit": {
+    "toolpkg_id": "com.bluefish.prompt_bubbles",
+    "api_version": "2.0.0",
+    "schema_version": 1,
+    "artifact": "artifacts/com.bluefish.prompt_bubbles-v1.1.0.toolpkg"
+  },
+  "scripts": {
+    "build": "python3 build_toolpkg.py",
+    "test": "node tools/headless_test.js && node tools/props_check.js",
+    "test:render": "node tools/headless_test.js",
+    "test:props": "node tools/props_check.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "prompt_bubbles/",
+    "tools/",
+    "build_toolpkg.py",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ]
+}

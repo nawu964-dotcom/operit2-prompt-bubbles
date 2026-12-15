@@ -90,7 +90,9 @@ export async function loadData(): Promise<BubblesData> {
  * @param data 存档
  * @returns 归一化后的存档
  */
-export async function saveData(data: BubblesData): Promise<BubblesData> {
+export interface SaveOptions { snapshot?: boolean }
+
+export async function saveData(data: BubblesData, options: SaveOptions = {}): Promise<BubblesData> {
   const dir = await resolveDir();
   const payload = normalizeData(data);
   // 先读回磁盘上的 rev，取两者较大值再 +1，避免并发写入时 rev 回退
@@ -103,7 +105,7 @@ export async function saveData(data: BubblesData): Promise<BubblesData> {
   }
   payload.rev = Math.max(payload.rev, onDisk) + 1;
   // v1.4.0：写前先轮转一份快照。失败绝不阻塞正常保存。
-  await rotateSnapshot(dir);
+  if (options.snapshot !== false) await rotateSnapshot(dir);
   await Tools.Files.write(dir + '/' + DATA_FILE, JSON.stringify(payload, null, 2));
   return payload;
 }
@@ -133,6 +135,7 @@ async function rotateSnapshot(dir: string): Promise<void> {
       current = '';
     }
     if (!current) return; // 还没有存档，不用留快照
+    try { if (current === String((await readText(snapshotPath(dir, 1)) || '')).trim()) return; } catch { /* latest unreadable */ }
     // 从最旧往新挪，避免覆盖。每份单独容错：读不到就当这份不存在。
     for (let n = MAX_SNAPSHOTS - 1; n >= 1; n -= 1) {
       const from = snapshotPath(dir, n);
@@ -143,7 +146,7 @@ async function rotateSnapshot(dir: string): Promise<void> {
       } catch {
         text = '';
       }
-      if (!text) continue;
+      if (!text || text === current) continue;
       try {
         await Tools.Files.write(to, text);
       } catch {
@@ -208,7 +211,8 @@ export async function peekRev(): Promise<number> {
     const dir = await resolveDir();
     const text = (await readText(dir + '/' + DATA_FILE)).trim();
     if (!text) return -1;
-    return Number((JSON.parse(text) as { rev?: unknown }).rev) || 0;
+    const match = text.match(/\"rev\"\s*:\s*(\d+)/);
+    return match ? Number(match[1]) : -1;
   } catch {
     return -1;
   }
