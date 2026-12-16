@@ -17,11 +17,7 @@
 
 ## 界面
 
-| 聊天内嵌气泡条 | 管理页面 | 片段编辑 |
-| --- | --- | --- |
-| ![composer](docs/screenshots/composer.png) | ![page](docs/screenshots/page.png) | ![edit](docs/screenshots/edit.png) |
-
-<!-- 截图说明：三张图分别对应「输入框上方那排气泡」「侧边栏管理页」「新增/编辑片段表单」 -->
+仓库暂未附带截图。装好后侧边栏点「提示词气泡」进管理页，聊天页输入框上方就是气泡条。
 
 ## 功能
 
@@ -72,18 +68,18 @@
   这是**粗估**，不是模型真实 token 数。
 - **`/bubbles export` 与 `/bubbles import`**（v1.5.0）：导出把存档写成 JSON 并返回完整路径；
   导入先在输出里列出新增 / 覆盖（含前后对比）/ 跳过清单，再落盘。
+- **回收站**（v1.6.0）：删除先进回收站，可恢复；最多 50 条，超 30 天可一键清理。
+- **导出可勾选**（v1.6.0）：片段 / 链 / 设置 / 历史版本 / 占位符记忆 / 回收站逐项选择。
+- **导入三策略**（v1.6.0）：覆盖 / 保留两份（自动改名「（导入版）」）/ 跳过。
+- **最近 7 天使用统计**（v1.6.0）：按日真实累加，文字柱状图。
+- **另存为新片段**（v1.6.0）：长按气泡直接生成「（副本）」。
+- **`/bubbles diff`**（v1.6.0）：比较两份备份的片段、链、设置差异。
 
 ## 安装
 
 1. 从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.5/com.bluefish.prompt_bubbles-1.6.5.toolpkg) 下载 `com.bluefish.prompt_bubbles-1.6.5.toolpkg`。
 2. Operit → 插件管理 → 导入包 → 选择该文件。
 3. 启用后侧边栏与工具箱会出现「提示词气泡」入口（没出现就重启一次 Operit）。
-
-校验下载完整性：
-
-```bash
-sha256sum -c SHA256SUMS
-```
 
 包大小与 SHA256 见 Releases 页面。
 

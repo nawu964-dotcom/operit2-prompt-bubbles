@@ -2,7 +2,7 @@
 
 **把常用提示词存成气泡，点一下就用。**
 
-聊天输入框上方常驻一排气泡，点一下即复制 / 插入 / 直接发送；也能从侧边栏打开管理页统一维护。
+聊天输入框上方常驻一排气泡，点一下即复制 / 直接发送；也能从侧边栏打开管理页统一维护。
 不用每次翻聊天记录找模板，也不用反复手打长指令。
 
 > Operit2 插件 · `com.bluefish.prompt_bubbles` · ToolPkg API 2.0.0 · MIT
@@ -11,14 +11,10 @@
 
 ## 下载
 
-- **最新版 [v1.5.0](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.5.0/com.bluefish.prompt_bubbles-1.5.0.toolpkg)** — `com.bluefish.prompt_bubbles-1.5.0.toolpkg`（165557 字节）
+- **最新版 [v1.6.5](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.5/com.bluefish.prompt_bubbles-1.6.5.toolpkg)** — `com.bluefish.prompt_bubbles-1.6.5.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases)
 
-v1.5.0 包 SHA256：
-
-```
-1245f5eac7be2783823fb9d86d3367546e62f4b1b4cf12f79be859e15e0ee69d
-```
+SHA256 与字节数写在对应 Release 说明里（包内含 README，先写死哈希会自相矛盾）。
 
 也可以在 Operit 插件市场搜索「提示词气泡」安装。
 
@@ -34,9 +30,9 @@ v1.5.0 包 SHA256：
   - **聊天内嵌**：气泡条贴在聊天输入框上方，不用开页面、不需要任何额外权限。
   - **页面**：侧边栏 / 工具箱打开管理区，顶部同样是一排可点的胶囊气泡。
   - 支持「页面 + 内嵌」同时开启，选择立即持久化，重启 App 后保持。
-- **每条片段自带动作**：复制到剪贴板 / 插入输入框 / 直接发送，逐条单独配置。
-- **长按气泡出二级菜单**（v1.3.0）：复制 / 插入 / 发送 / 编辑 / 加入组合，不必进页面改动作。
-- **组合插入**（v1.3.0）：勾选 2–3 条拼成一次插入，适合「角色卡规矩 + 继续上一轮」这类组合。
+- **每条片段自带动作**：复制到剪贴板 / 直接发送，逐条单独配置。
+- **长按气泡出二级菜单**（v1.3.0）：复制 / 发送 / 编辑 / 加入组合 / 另存为新片段，不必进页面改动作。
+- **组合复制**（v1.3.0，原组合插入）：勾选 2–3 条拼成一段文本一次性复制，适合「角色卡规矩 + 继续上一轮」这类组合。
 - **变量占位符**（v1.3.0，v1.5.0 补齐对话标题）：内容里写 `{{日期}}` `{{时间}}` `{{对话标题}}` 等，
   `{{日期}}` `{{时间}}` `{{对话标题}}` 自动取值（对话标题取当前对话的标题，取不到时改为弹框由你手填），其余占位符点气泡时弹小输入框填值；无占位符时行为不变。- **批量优化「停在这里」**（v1.5.0）：待确认区多一个按钮，已采用的保留、剩下的全部放弃，并给小结。
 - **片段克隆**（v1.5.0）：副本紧跟原片段之后，用过次数与历史归零。
@@ -46,7 +42,27 @@ v1.5.0 包 SHA256：
 - **最近使用排序**（v1.3.0）：记录每条的点用次数与时间，气泡条可按「最近使用」排，与置顶优先叠加。
 - **管理页改完气泡条自动刷新**（v1.3.0）：存档带递增修订号，不用重启 Operit。
 - **AI 辅助**：「帮我写」可根据你的一句话、参考当前对话生成提示词；也能批量优化已有片段。
+- **回收站**（v1.6.0）：删除先进回收站，可恢复；最多 50 条，超 30 天可一键清理。
+- **导出可勾选**（v1.6.0）：片段 / 链 / 设置 / 历史版本 / 占位符记忆 / 回收站逐项选择。
+- **导入三策略**（v1.6.0）：覆盖 / 保留两份（自动改名「（导入版）」）/ 跳过，导入前先预览。
+- **最近 7 天使用统计**（v1.6.0）：按日真实累加，文字柱状图。
+- **另存为新片段**（v1.6.0）：长按气泡直接生成「（副本）」，不用进编辑页。
+- **`/bubbles diff <A> <B>`**（v1.6.0）：比较两份备份的片段、链、设置差异。
 - **分类、置顶、手动排序、实时搜索、JSON 导入导出**。
+
+## v1.6.5 更新内容
+
+### 移除
+
+1. **整段删除「插入」功能**。宿主没有把文本写进聊天输入框的 API，`ChatInputHook` 只能在 `input_changed` / `submit_requested` 时返回 `Replace`，用户点完永远是「没反应」，所以不再保留半成品。现在只有「复制」与「发送」两种动作；长按菜单里的「插入」已去掉，「组合插入」改为「组合复制」。旧存档里动作是「插入」的片段会自动回落成「复制」，内容不丢。
+
+### 修复
+
+2. **合并导入不再重置其他设置**：导入只带部分 `config` 字段的文件时，`composerLimit`、`aiContextLimit`、`sortMode` 等会被回落成默认值。改为按字段增量合并。
+3. **连续两次「保留两份」产生同名重复**：现在依次生成「（导入版）」「（导入版2）」。
+4. **回收站不进导出**：导出新增「回收站」勾选，删除的片段可随备份一起搬走。
+5. **`/bubbles diff` 看不见链和设置**：现在会报「链：xxx」「设置：xxx」两类变更。
+6. **7 天统计只按最近一次使用计数**：新增按日事件表 `usage`，每次点击真实累加；旧存档启动时用 `usedCount` + `lastUsedAt` 一次性回填，不伪造逐日分布。
 
 ## v1.5.0 更新内容
 
@@ -169,9 +185,7 @@ v1.5.0 包 SHA256：
 
 ## 界面
 
-| 聊天内嵌气泡条 | 管理页面 | 片段编辑 |
-| --- | --- | --- |
-| ![composer](plugins/packages/external/com.bluefish.prompt_bubbles/docs/screenshots/composer.png) | ![page](plugins/packages/external/com.bluefish.prompt_bubbles/docs/screenshots/page.png) | ![edit](plugins/packages/external/com.bluefish.prompt_bubbles/docs/screenshots/edit.png) |
+仓库暂未附带截图（`docs/screenshots/` 只有占位说明）。想看实际效果：装好后侧边栏点「提示词气泡」进管理页，聊天页输入框上方就是气泡条。
 
 ## 命令
 
@@ -180,7 +194,10 @@ v1.5.0 包 SHA256：
 /bubbles list                      列出全部片段与当前方式
 /bubbles mode <page|composer|both> 切换呈现方式
 /bubbles newchat                   新建对话
-/bubbles insert <文本>             把文本暂存，下一次点输入框时填入
+/bubbles send <标题>               按标题精确匹配片段并发送
+/bubbles diff <路径A> <路径B>      比较两份备份的片段 / 链 / 设置差异
+/bubbles export [路径]             导出备份 JSON
+/bubbles import <路径>             导入备份（先列清单再落盘）
 /bubbles aitest                    实测 AI 调用：实际功能位 + 已尝试列表
 /bubbles autolog                   查看启动日志
 ```
@@ -216,7 +233,7 @@ plugins/
     │       ├── main.js              入口
     │       ├── core.js              数据模型与纯函数
     │       ├── storage.js           存档读写
-    │       ├── actions.js           复制 / 插入 / 发送
+    │       ├── actions.js           复制 / 发送
     │       ├── channel-api.js       公开 API
     │       ├── ui-page.js           管理页面
     │       ├── ui-composer.js       输入框上方气泡条
