@@ -11,7 +11,7 @@
 
 ## 下载
 
-- **最新版 [v1.6.5](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.5/com.bluefish.prompt_bubbles-1.6.5.toolpkg)** — `com.bluefish.prompt_bubbles-1.6.5.toolpkg`
+- **最新版 [v1.6.6](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.6/com.bluefish.prompt_bubbles-1.6.6.toolpkg)** — `com.bluefish.prompt_bubbles-1.6.6.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases)
 
 SHA256 与字节数写在对应 Release 说明里（包内含 README，先写死哈希会自相矛盾）。
@@ -50,6 +50,12 @@ SHA256 与字节数写在对应 Release 说明里（包内含 README，先写死
 - **另存为新片段**（v1.6.0）：长按气泡直接生成「（副本）」，不用进编辑页。
 - **`/bubbles diff <A> <B>`**（v1.6.0）：比较两份备份里的片段（标题 + 正文），列出新增 / 删除 / 变更；链与设置的差异暂不支持。
 - **分类、置顶、手动排序、实时搜索、JSON 导入导出**。
+
+## v1.6.6 更新内容
+
+### 变更
+
+1. **仅升版本号**：代码与 v1.6.5 完全一致，无功能、无行为变更。用于重新走一次发布流程。
 
 ## v1.6.5 更新内容
 
