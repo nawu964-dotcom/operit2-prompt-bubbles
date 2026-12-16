@@ -20,6 +20,9 @@ import {
   joinSnippets,
   builtinPlaceholder,
   recentUsedIds,
+  upsertSnippet,
+  emptySnippet,
+  makeId,
 } from './core';
 import { loadData, saveData, writeDraft, peekRev } from './storage';
 import { runAction, startNewChat, currentChatId, currentChatTitle } from './actions';
@@ -320,8 +323,8 @@ function build(ctx: ComposeContext): unknown {
     exec(target, act, text);
   }
 
-  /** 组合插入：把勾选的 2–3 条拼成一次插入。 */
-  function insertPicked(): void {
+  /** 组合复制：把勾选的 2–3 条拼成一次复制（v1.6.5：插入已下线）。 */
+  function copyPicked(): void {
     if (!data) return;
     const list = picked
       .map(id => data.snippets.filter(item => item.id === id)[0])
@@ -338,7 +341,7 @@ function build(ctx: ComposeContext): unknown {
         const values: Record<string, string> = title ? { 对话标题: title } : {};
         return joinSnippets(list.map(item => ({ ...item, content: applyPlaceholders(item.content, values) })));
       })
-      .then(text => currentChatId().then(id => runAction({ ...list[0], action: 'insert' }, id, text)))
+      .then(text => runAction({ ...list[0], action: 'copy' }, undefined, text))
       .then(result => setNotice(result.ok ? result.message : '失败：' + result.message))
       .catch((cause: unknown) => setNotice('失败：' + (cause instanceof Error ? cause.message : String(cause))));
   }
@@ -350,7 +353,7 @@ function build(ctx: ComposeContext): unknown {
       return;
     }
     if (picked.length >= 3) {
-      setNotice('组合插入最多 3 条');
+      setNotice('组合最多 3 条');
       return;
     }
     setPicked(picked.concat([id]));
@@ -559,7 +562,6 @@ function build(ctx: ComposeContext): unknown {
               fillMaxWidth: true,
               content: [
                 UI.Button({ text: '复制', modifier: tap, onClick: () => { const t = menuFor; setMenuFor(null); fire(t, 'copy'); } }),
-                UI.Button({ text: '插入', modifier: tap, onClick: () => { const t = menuFor; setMenuFor(null); fire(t, 'insert'); } }),
                 UI.Button({ text: '发送', modifier: tap, onClick: () => { const t = menuFor; setMenuFor(null); fire(t, 'send'); } }),
                 UI.Button({
                   text: picked.indexOf(menuFor.id) >= 0 ? '取消勾选' : '加入组合',
@@ -583,8 +585,12 @@ function build(ctx: ComposeContext): unknown {
                   onClick: () => {
                     const t = menuFor;
                     setMenuFor(null);
-                    writeDraft({ title: t.title + '（副本）', content: t.content })
-                      .then(ok => setNotice(ok ? '已另存为草稿：' + t.title + '（副本）' : '另存失败'))
+                    // v1.6.2：直接新建一条片段并落盘，不再只是写草稿等页面接手。
+                    const created = { ...emptySnippet(), id: makeId(), title: t.title + '（副本）', content: t.content,
+                      category: t.category, icon: t.icon, action: t.action };
+                    loadData()
+                      .then(latest => saveData(upsertSnippet(latest, created)))
+                      .then(saved => { setData(saved); setNotice('已另存为新片段：' + created.title); })
                       .catch(() => setNotice('另存失败'));
                   },
                 }),
@@ -776,10 +782,10 @@ function build(ctx: ComposeContext): unknown {
           UI.Box({
             weight: 1,
             content: [
-              UI.Text({ text: '已选 ' + picked.length + ' 条，可拼成一次插入', style: 'labelSmall', color: cOnSurface }),
+              UI.Text({ text: '已选 ' + picked.length + ' 条，可拼成一次复制', style: 'labelSmall', color: cOnSurface }),
             ],
           }),
-          UI.Button({ text: '组合插入', modifier: tap, onClick: insertPicked }),
+          UI.Button({ text: '组合复制', modifier: tap, onClick: copyPicked }),
           UI.Spacer({ width: 6 }),
           UI.Button({ text: '清空', modifier: tap, onClick: () => setPicked([]) }),
         ],

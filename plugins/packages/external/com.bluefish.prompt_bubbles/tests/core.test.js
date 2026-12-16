@@ -817,3 +817,131 @@ test('B8 trash restore purge', () => {
  data=core.restoreTrashedSnippet(data,id); assert.ok(data.snippets.some(x=>x.id===id));
  data=core.trashSnippet(data,id,123); data=core.purgeTrash(data); assert.deepStrictEqual(data.trash,[]);
 });
+
+test('v1.6.2 import restores chains and config', () => {
+ const base=core.defaultData();
+ base.chains=[{id:'c1',title:'链A',stepIds:[],icon:'PlayArrow'}];
+ base.config={...base.config,mode:'composer'};
+ const text=core.exportPayload(base,{includeChains:true,includeConfig:true});
+ const back=core.importPayload(core.defaultData(),text,'overwrite');
+ assert.equal(back.data.chains.length,1);
+ assert.equal(back.data.chains[0].title,'链A');
+ assert.equal(back.data.config.mode,'composer');
+});
+
+test('v1.6.2 chains-only payload can be imported', () => {
+ const text=JSON.stringify({format:'prompt-bubbles',version:1,snippets:[],chains:[{id:'c2',title:'链B',stepIds:[]}],config:{mode:'composer'}});
+ const preview=core.computeImportPreview(core.defaultData(),text,'overwrite');
+ assert.equal(preview.added.length,0);
+ const back=core.importPayload(core.defaultData(),text,'overwrite');
+ assert.equal(back.data.chains.length,1);
+ assert.equal(back.data.config.mode,'composer');
+});
+
+test('v1.6.2 merge keeps existing chains and appends new ones', () => {
+ const base=core.defaultData();
+ base.chains=[{id:'keep',title:'保留',stepIds:[],icon:'PlayArrow'}];
+ const text=JSON.stringify({snippets:[],chains:[{id:'add',title:'新增',stepIds:[]}],config:{mode:'composer'}});
+ const back=core.importPayload(base,text,'merge');
+ assert.deepEqual(back.data.chains.map(c=>c.id).sort(),['add','keep']);
+ assert.equal(back.data.config.mode,'composer');
+});
+
+test('v1.6.3 merge import keeps untouched config fields', () => {
+ const base=core.defaultData();
+ base.config={...base.config,mode:'composer',composerLimit:3,aiContextLimit:4};
+ const back=core.importPayload(base,JSON.stringify({snippets:[],config:{mode:'page'}}),'merge');
+ assert.equal(back.data.config.mode,'page');
+ assert.equal(back.data.config.composerLimit,3);
+ assert.equal(back.data.config.aiContextLimit,4);
+});
+
+test('v1.6.3 keepBoth never produces duplicate titles', () => {
+ const base=core.defaultData();
+ const title=base.snippets[0].title;
+ const payload=JSON.stringify({snippets:[{id:'dup',title,content:'x'}]});
+ const once=core.importPayload(base,payload,'keepBoth');
+ const twice=core.importPayload(once.data,payload,'keepBoth');
+ const titles=twice.data.snippets.map(s=>s.title);
+ assert.equal(titles.length,new Set(titles).size);
+});
+
+test('v1.6.3 trash round-trips through export and import', () => {
+ let base=core.defaultData();
+ base=core.trashSnippet(base,base.snippets[0].id,1000);
+ const text=core.exportPayload(base,{includeTrash:true});
+ assert.ok('trash' in JSON.parse(text));
+ const back=core.importPayload(core.defaultData(),text,'overwrite');
+ assert.equal((back.data.trash||[]).length,1);
+});
+
+test('v1.6.3 diffPayloads reports chain and config changes', () => {
+ const a=JSON.stringify({snippets:[],chains:[{id:'x',title:'A',stepIds:[]}],config:{mode:'page'}});
+ const b=JSON.stringify({snippets:[],chains:[{id:'x',title:'B',stepIds:[]}],config:{mode:'composer'}});
+ const diff=core.diffPayloads(a,b);
+ assert.ok(diff.changed.some(row=>row.title.startsWith('链：')));
+ assert.ok(diff.changed.some(row=>row.title==='设置：mode'));
+});
+
+test('v1.6.3 markUsed records per-day usage and stats use it', () => {
+ const now=new Date(2026,0,7,12).getTime();
+ let data=core.defaultData();
+ const id=data.snippets[0].id;
+ data=core.markUsed(data,id,now);
+ data=core.markUsed(data,id,now);
+ data=core.markUsed(data,id,now-86400000);
+ const rows=core.usageByDayFromData(data,7,now);
+ assert.equal(rows.length,7);
+ assert.equal(rows[6].count,2);
+ assert.equal(rows[5].count,1);
+});
+
+test('v1.6.3 usage survives export and import', () => {
+ const now=Date.now();
+ let data=core.defaultData();
+ data=core.markUsed(data,data.snippets[0].id,now);
+ const text=core.exportPayload(data,{includeTrash:true});
+ const back=core.importPayload(core.defaultData(),text,'overwrite');
+ assert.equal(core.usageByDayFromData(back.data,1,now)[0].count,1);
+});
+
+test('v1.6.4 backfillUsage seeds daily table from usedCount + lastUsedAt', () => {
+ const now=new Date(2026,0,7,12).getTime();
+ let data=core.defaultData();
+ const a=data.snippets[0].id, b=data.snippets[1].id;
+ data.snippets[0]={...data.snippets[0],usedCount:4,lastUsedAt:now};
+ data.snippets[1]={...data.snippets[1],usedCount:2,lastUsedAt:now-86400000};
+ const filled=core.backfillUsage(data);
+ assert.equal(filled.filled,true);
+ const rows=core.usageByDayFromData(filled.data,2,now);
+ assert.equal(rows[1].count,4);
+ assert.equal(rows[0].count,2);
+});
+
+test('v1.6.4 backfillUsage never overwrites existing usage', () => {
+ const now=new Date(2026,0,7,12).getTime();
+ let data=core.defaultData();
+ data.snippets[0]={...data.snippets[0],usedCount:9,lastUsedAt:now};
+ data=core.markUsed(data,data.snippets[0].id,now);
+ const before=JSON.stringify(data.usage);
+ const after=core.backfillUsage(data);
+ assert.equal(after.filled,false);
+ assert.equal(JSON.stringify(after.data.usage),before);
+});
+
+test('v1.6.4 backfillUsage does nothing when nothing was ever used', () => {
+ const result=core.backfillUsage(core.defaultData());
+ assert.equal(result.filled,false);
+ assert.deepEqual(result.data.usage,{});
+});
+
+test('v1.6.5 legacy insert action falls back to copy', () => {
+ const legacy={id:'a',title:'A',content:'x',action:'insert'};
+ const item=core.normalizeSnippet(legacy);
+ assert.equal(item.action,'copy');
+});
+
+test('v1.6.5 action catalog no longer lists insert', () => {
+ const ids=core.ACTIONS.map(a=>a.id);
+ assert.deepEqual(ids,['copy','send']);
+});

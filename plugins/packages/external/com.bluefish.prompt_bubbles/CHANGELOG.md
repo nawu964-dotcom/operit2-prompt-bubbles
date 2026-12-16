@@ -5,6 +5,51 @@
 
 版本号三处一致：`manifest.json` 的 `version` ＝ git tag `v<version>` ＝ Release 附件名 `<包名>-<version>.toolpkg`。
 
+## [1.6.5] - 2026-12-16
+
+### Removed
+- **整段删除「插入」功能**。宿主没有把文本写进聊天输入框的 API，`ChatInputHook` 只能在 `input_changed` / `submit_requested` 时返回 `Replace`，用户点完永远是「没反应」，所以不再保留半成品。
+
+具体删掉的东西：
+
+- `core.ts`：`SnippetAction` 收窄为 `'copy' | 'send'`；`ACTIONS` 去掉 insert 项；Markdown 导出的动作中文表去掉 insert。
+- `actions.ts`：删除 `IPC_PENDING` 常量与整个 `insert` 分支（含 v1.6.4 的双通道兜底）。
+- `main.ts`：删除 `pendingText` / `pendingAt` / `pendingChatId` / `PENDING_TTL_MS` 状态、`safeIpc` 助手、`onChatInput` 钩子、`registerChatInputHook` 注册、`/bubbles insert` 子命令，以及 selftest 里那条 insert 自检。
+- `ui-composer.ts` / `ui-page.ts`：长按菜单去掉「插入」按钮；「组合插入」改为「组合复制」，直接走复制动作，不再依赖对话 id。
+- `manifest.json` / `README.md`：简介与文档去掉「插入」，说明改成「已移除」。
+
+### Migration
+- 旧存档里 `action: 'insert'` 的片段在 `normalizeSnippet` 时自动回落成 `copy`，不丢内容、不需要手动改。
+
+## [1.6.4] - 2026-12-16
+
+### Changed
+- **旧存档的 7 天统计不再空白**：新增 `backfillUsage`，启动时若 `usage` 为空，则把每条片段的 `usedCount` 按其 `lastUsedAt` 一次性摊平进按日表。这是「已知信息的最优还原」，不是伪造逐日分布；回填后 `usage` 非空，不会覆盖后续真实数据，重复启动也只做一次。
+- **「插入」改成双通道**：宿主没有写聊天输入框的 API，原来只靠暂存 + 等 `input_changed`，用户点完没有任何即时反馈。现在暂存的同时也写剪贴板，提示语改为「已就绪：按发送键或输入任意字符会自动填入（也已复制）」，暂存没触发时长按粘贴即可。
+
+### Docs
+- README「点插入没反应」问答改写为双通道说明；manifest 简介与英文简介同步去掉「插入对话框无法实现」的旧说法。
+
+## [1.6.3] - 2026-12-16
+
+### Fixed
+- **合并模式导入会重置其他设置**：导入只含部分 `config` 字段的文件时，`composerLimit`、`aiContextLimit`、`sortMode` 等会被回落成默认值。改为按字段增量合并，缺的字段保留原值。
+- **连续两次「保留两份」产生同名重复**：现在依次生成「（导入版）」「（导入版2）」…，标题不再重复。
+- **回收站不进导出**：导出新增「回收站」勾选，删除的片段可以随备份一起搬走。
+- **`/bubbles diff` 看不见链和设置的差异**：现在会报「链：xxx」「设置：xxx」两类变更。
+- **命令行 `/bubbles export` 丢历史版本与占位符记忆**：补齐 `includeHistory` / `includeHolderValues` / `includeTrash`。
+- **7 天统计只按最近一次使用计数**：新增按日使用事件表 `usage`，每次点击真实累加；旧存档无该字段时回落到原逻辑。
+- `removeSnippet` 补文档说明（v1.6.0 起语义为移入回收站），避免被当成硬删除。
+
+## [1.6.2] - 2026-12-16
+
+### Fixed
+- **导入不还原片段链与设置**：导出的备份带 `chains` / `config`，导入却只写片段，等于备份不完整。现在两种都会还原（合并模式下链按 id 覆盖，其余保留）。
+- **只勾「链 + 设置」的导出文件无法导入**：片段为空时原先直接抛「没有可导入的片段」，现在只要带链或设置就允许导入与预览。
+- **快速连续操作丢更新**：连点两次同一片段 `usedCount` 只加 1；快速连删两条只有一条进回收站。改为按增量合并使用计数、按 id 差分合并回收站。
+- **「另存为新片段」实际只写草稿**：气泡条长按菜单里的这一项改为直接新建片段并落盘，不再要求去页面手动保存。
+- `/bubbles export` 补齐 `includeChains` / `includeConfig` 显式选项。
+
 ## [1.6.1] - 2026-12-15
 
 ### Fixed

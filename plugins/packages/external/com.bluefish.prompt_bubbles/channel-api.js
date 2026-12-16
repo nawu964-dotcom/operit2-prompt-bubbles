@@ -59,7 +59,7 @@ async function upsertSnippet(snippet) {
     return incoming;
 }
 /**
- * 执行某个片段的动作（复制 / 插入 / 发送）。
+ * 执行某个片段的动作（复制 / 发送）。
  * @param title 片段标题
  * @returns 执行结果；找不到片段时 ok=false
  */

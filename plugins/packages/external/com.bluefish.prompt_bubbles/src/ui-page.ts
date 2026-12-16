@@ -21,7 +21,7 @@ import {
   emptyTrash,
   purgeTrash,
   unknownPlaceholders,
-  usageByDay,
+  usageByDayFromData,
   setPinned,
   moveSnippet,
   upsertSnippet,
@@ -56,7 +56,7 @@ import { runAction, currentChatId, currentChatTitle, startNewChat } from './acti
 import { readContext, callModelAuto, AI_FUNCTION_TYPES, SYSTEM_OPTIMIZE, buildSystemRewrite } from './ai';
 import { ComposeContext } from './host';
 
-const ACTION_LABEL: Record<string, string> = { copy: '复制', insert: '插入', send: '发送' };
+const ACTION_LABEL: Record<string, string> = { copy: '复制', send: '发送' };
 
 /** 触控目标最小边长（dp）。 */
 const TAP_MIN = 48;
@@ -185,7 +185,7 @@ function build(ctx: ComposeContext): unknown {
   /** 导入冲突策略。 */
   const [importMode, setImportMode] = ctx.useState<'overwrite' | 'keepBoth' | 'skip'>('importMode', 'overwrite');
   /** 导出包含项；片段、链、配置默认勾选，敏感附属数据默认关闭。 */
-  const [exportOptions, setExportOptions] = ctx.useState<{ snippets: boolean; chains: boolean; config: boolean; history: boolean; holders: boolean }>('exportOptions', { snippets: true, chains: true, config: true, history: false, holders: false });
+  const [exportOptions, setExportOptions] = ctx.useState<{ snippets: boolean; chains: boolean; config: boolean; history: boolean; holders: boolean; trash: boolean }>('exportOptions', { snippets: true, chains: true, config: true, history: false, holders: false, trash: false });
   /** 回收站折叠状态。 */
   const [trashOpen, setTrashOpen] = ctx.useState<boolean>('trashOpen', false);
   /** 串行持久化队列，避免快速连续写入相互覆盖。 */
@@ -314,7 +314,15 @@ function build(ctx: ComposeContext): unknown {
       });
   }
 
-  /** 在最新落盘存档上仅应用本次相对旧页面快照的变化。 */
+  /**
+   * 在最新落盘存档上仅应用本次相对旧页面快照的变化。
+   *
+   * v1.6.2 修复：
+   * 1. 回收站原来整体替换，快速连删两条时后一次会把前一次覆盖掉；
+   *    现在按 item.id 做增删差分合并。
+   * 2. usedCount 原来直接取本次快照值，快速连点时后一次会把前一次的 +1 吞掉；
+   *    现在改成叠加增量，lastUsedAt 取较新值。
+   */
   function mergeRapidUpdate(latest: BubblesData, base: BubblesData, requested: BubblesData): BubblesData {
     const merged = normalizeData(latest);
     const before = normalizeData(base);
@@ -325,15 +333,50 @@ function build(ctx: ComposeContext): unknown {
       const newItem = after.snippets.find(item => item.id === id);
       if (JSON.stringify(oldItem) === JSON.stringify(newItem)) return;
       const index = merged.snippets.findIndex(item => item.id === id);
-      if (!newItem) { if (index >= 0) merged.snippets.splice(index, 1); }
-      else if (index >= 0) merged.snippets[index] = newItem;
-      else merged.snippets.push(newItem);
+      const current = index >= 0 ? merged.snippets[index] : undefined;
+      if (!newItem) {
+        if (index >= 0) merged.snippets.splice(index, 1);
+        return;
+      }
+      // 使用计数是累加量：在最新值上叠加本次增量，避免连点丢失。
+      const counted = {
+        ...newItem,
+        usedCount: Math.max(0, (current ? current.usedCount : 0) + (newItem.usedCount - (oldItem ? oldItem.usedCount : 0))),
+        lastUsedAt: Math.max(current ? current.lastUsedAt : 0, newItem.lastUsedAt),
+      };
+      if (index >= 0) merged.snippets[index] = counted;
+      else merged.snippets.push(counted);
     });
     if (JSON.stringify(before.chains) !== JSON.stringify(after.chains)) merged.chains = after.chains;
     if (JSON.stringify(before.config) !== JSON.stringify(after.config)) merged.config = after.config;
-    const oldTrash = (base as BubblesData & { trash?: unknown }).trash;
-    const newTrash = (requested as BubblesData & { trash?: unknown }).trash;
-    if (JSON.stringify(oldTrash) !== JSON.stringify(newTrash)) (merged as BubblesData & { trash?: unknown }).trash = newTrash;
+    // v1.6.3：按日使用计数也要差分合并，否则连点丢次数。
+    const oldUsage = before.usage || {};
+    const newUsage = after.usage || {};
+    if (JSON.stringify(oldUsage) !== JSON.stringify(newUsage)) {
+      const mergedUsage: Record<string, number> = { ...(merged.usage || {}) };
+      Object.keys(newUsage).forEach(key => {
+        const delta = (newUsage[key] || 0) - (oldUsage[key] || 0);
+        if (delta !== 0) mergedUsage[key] = Math.max(0, (mergedUsage[key] || 0) + delta);
+      });
+      merged.usage = mergedUsage;
+    }
+    // 回收站：按 item.id 合并本次新增 / 移除，不做整体覆盖。
+    const oldTrash = (before as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }).trash || [];
+    const newTrash = (after as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }).trash || [];
+    if (JSON.stringify(oldTrash) !== JSON.stringify(newTrash)) {
+      const oldIds = new Set(oldTrash.map(row => row.item.id));
+      const newIds = new Set(newTrash.map(row => row.item.id));
+      const mergedTrash = ((merged as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }).trash || [])
+        .filter(row => !oldIds.has(row.item.id) || newIds.has(row.item.id));
+      newTrash.forEach(row => {
+        if (oldIds.has(row.item.id)) return;
+        if (mergedTrash.some(entry => entry.item.id === row.item.id)) return;
+        mergedTrash.push(row);
+      });
+      (merged as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }).trash = mergedTrash
+        .sort((a, b) => a.deletedAt - b.deletedAt)
+        .slice(-50);
+    }
     return merged;
   }
 
@@ -647,14 +690,14 @@ function build(ctx: ComposeContext): unknown {
     setPicked(picked.concat([id]));
   }
 
-  /** 组合插入：把勾选的 2–3 条按顺序拼成一次插入。 */
-  function insertPicked(): void {
+  /** 组合复制：把勾选的 2–3 条按顺序拼成一次复制（v1.6.5：插入已下线）。 */
+  function copyPicked(): void {
     if (!data) return;
     const list = picked
       .map(id => data.snippets.filter(item => item.id === id)[0])
       .filter((item): item is Snippet => !!item);
     if (!list.length) {
-      setError('先勾选 2–3 条再组合插入');
+      setError('先勾选 2–3 条再组合复制');
       return;
     }
     setPicked([]);
@@ -665,7 +708,7 @@ function build(ctx: ComposeContext): unknown {
         const values: Record<string, string> = title ? { 对话标题: title } : {};
         return joinSnippets(list.map(item => ({ ...item, content: applyPlaceholders(item.content, values) })));
       })
-      .then(text => currentChatId().then(id => runAction({ ...list[0], action: 'insert' }, id, text)))
+      .then(text => runAction({ ...list[0], action: 'copy' }, undefined, text))
       .then(result => {
         if (result.ok) setNotice(result.message);
         else setError(result.message);
@@ -959,6 +1002,7 @@ function build(ctx: ComposeContext): unknown {
       includeHolderValues: exportOptions.holders,
       includeChains: exportOptions.chains,
       includeConfig: exportOptions.config,
+      includeTrash: exportOptions.trash,
     });
     const saver = ctx.saveFile;
     if (!saver) {
@@ -1628,7 +1672,7 @@ function build(ctx: ComposeContext): unknown {
           runSpacing: 8,
           fillMaxWidth: true,
           content: [
-            UI.Button({ text: '组合插入', modifier: tap, onClick: insertPicked }),
+            UI.Button({ text: '组合复制', modifier: tap, onClick: copyPicked }),
             UI.OutlinedButton({
               content: UI.Text({ text: '清空选择' }),
               modifier: tap,
@@ -2088,8 +2132,8 @@ function build(ctx: ComposeContext): unknown {
       style: 'bodySmall',
       color: cPrimary,
     }),
-    ...usageByDay(data.snippets, 7).map(row => {
-      const max = Math.max(1, ...usageByDay(data.snippets, 7).map(day => day.count));
+    ...usageByDayFromData(data, 7).map(row => {
+      const max = Math.max(1, ...usageByDayFromData(data, 7).map(day => day.count));
       const bar = '█'.repeat(Math.max(0, Math.round((row.count / max) * 12))) || '·';
       return UI.Text({ text: row.date.slice(5) + '  ' + bar + '  ' + row.count, style: 'bodySmall', color: cDim });
     }),
@@ -2250,6 +2294,7 @@ function build(ctx: ComposeContext): unknown {
       { key: 'config', label: '配置', defaultValue: true },
       { key: 'history', label: '历史版本', defaultValue: false },
       { key: 'holders', label: '占位符记忆', defaultValue: false },
+      { key: 'trash', label: '回收站', defaultValue: false },
     ].map(option =>
       UI.Row({ spacing: 10, verticalAlignment: 'center', content: [
         UI.Checkbox({ checked: exportOptions[option.key as keyof typeof exportOptions], onCheckedChange: (value: boolean) => setExportOptions({ ...exportOptions, [option.key]: value }) }),

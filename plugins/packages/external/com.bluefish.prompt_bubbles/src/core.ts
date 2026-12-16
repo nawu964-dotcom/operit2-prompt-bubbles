@@ -5,7 +5,8 @@
  */
 
 /** 片段执行动作。 */
-export type SnippetAction = 'copy' | 'insert' | 'send';
+/** 片段执行动作（v1.6.5：'insert' 已下线，旧存档的 insert 在归一化时回落 copy）。 */
+export type SnippetAction = 'copy' | 'send';
 
 /** 片段的历史版本（v1.4.0）。每次编辑且内容真的变了才推入。 */
 export interface SnippetHistoryEntry {
@@ -72,6 +73,11 @@ export interface BubblesConfig {
 export interface BubblesData {
   version: number;
   trash?: { item: Snippet; deletedAt: number }[];
+  /**
+   * 按日使用事件计数（v1.6.3）：'2026-12-16' → 当天点击次数。
+   * 只保留最近 60 天，避免无限膨胀。旧存档没有这个键时按 lastUsedAt 估算。
+   */
+  usage?: Record<string, number>;
   snippets: Snippet[];
   config: BubblesConfig;
   /** 片段链（v1.4.0 新增），与 snippets 平级。 */
@@ -100,7 +106,6 @@ export interface ModeMeta {
 /** 可选动作，顺序即界面展示顺序。 */
 export const ACTIONS: readonly ActionMeta[] = [
   { id: 'copy', label: '复制', icon: 'ContentCopy' },
-  { id: 'insert', label: '插入', icon: 'ContentPaste' },
   { id: 'send', label: '发送', icon: 'Send' },
 ] as const;
 
@@ -369,6 +374,27 @@ export function normalizeChains(raw: unknown): SnippetChain[] {
  * 归一化整个存档，并完成旧版本迁移。
  * @param raw 原始存档
  */
+/** 归一化按日使用计数：只留合法日期键与正整数，最多保留 60 天。 */
+function normalizeUsage(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, number> = {};
+  Object.keys(raw as Record<string, unknown>).forEach(key => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
+    const value = num((raw as Record<string, unknown>)[key], 0);
+    if (value > 0) out[key] = Math.floor(value);
+  });
+  return Object.keys(out).sort().slice(-60).reduce<Record<string, number>>((acc, key) => {
+    acc[key] = out[key];
+    return acc;
+  }, {});
+}
+
+/** 把时间戳格式化成 YYYY-MM-DD。 */
+function dayKey(ts: number): string {
+  const d = new Date(ts);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
 export function normalizeData(raw: unknown): BubblesData {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const rawSnippets = src.snippets;
@@ -391,6 +417,7 @@ export function normalizeData(raw: unknown): BubblesData {
     // v1.4.0：旧存档没有 chains，补空数组
     chains: normalizeChains(src.chains),
     trash: Array.isArray(src.trash) ? src.trash.map((row: any) => ({ item: normalizeSnippet(row && row.item), deletedAt: num(row && row.deletedAt, 0) })) : [],
+    usage: normalizeUsage(src.usage),
     // 旧存档没有 rev，补 0
     rev: num(src.rev, 0),
     config: {
@@ -535,7 +562,8 @@ export function upsertSnippet(data: BubblesData, snippet: unknown): BubblesData 
 }
 
 /**
- * 删除片段。
+ * 删除片段（兼容旧调用）：v1.6.0 起语义改为「移入回收站」。
+ * 界面侧直接调用 trashSnippet，这里保留导出以免破坏外部调用方。
  * @param data 存档
  * @param id 片段 id
  */
@@ -607,6 +635,11 @@ export function markUsed(data: BubblesData, id: string, now = Date.now()): Bubbl
   next.snippets = next.snippets.map(item =>
     item.id === id ? { ...item, usedCount: item.usedCount + 1, lastUsedAt: now } : item
   );
+  // v1.6.3：同时记一条按日使用事件，7 天统计才有真实点击次数。
+  const key = dayKey(now);
+  const usage = { ...(next.usage || {}) };
+  usage[key] = (usage[key] || 0) + 1;
+  next.usage = normalizeUsage(usage);
   return next;
 }
 
@@ -631,6 +664,8 @@ export interface ExportOptions {
   includeChains?: boolean;
   /** 是否把设置（config）一并导出（默认不导）。 */
   includeConfig?: boolean;
+  /** 是否把回收站一并导出（默认不导）。 */
+  includeTrash?: boolean;
   /** 兼容旧调用：为 true 等价于同时勾选 chains 与 config。 */
   includeChainsConfig?: boolean;
 }
@@ -662,6 +697,9 @@ export function exportPayload(data: BubblesData, options: ExportOptions = {}): s
   const withConfig = options.includeConfig === true || options.includeChainsConfig === true;
   if (withChains) payload.chains = normalized.chains;
   if (withConfig) payload.config = normalized.config;
+  // v1.6.3：回收站也可选导出，否则删掉的内容备份不出来。
+  if (options.includeTrash === true) payload.trash = (normalized as BubblesData & { trash?: unknown }).trash || [];
+  payload.usage = normalized.usage || {};
   return JSON.stringify(payload, null, 2);
 }
 
@@ -680,6 +718,38 @@ export interface ImportResult {
  * @param mode replace 覆盖 / merge 合并
  * @returns 新存档与新增 / 覆盖 / 跳过条数
  */
+/** 导入时把文件里的 config 按字段合并到当前设置，缺的字段保留原值。 */
+function mergeConfig(current: BubblesConfig, raw: unknown): BubblesConfig {
+  if (!raw || typeof raw !== 'object') return current;
+  return normalizeData({ snippets: [], config: { ...current, ...(raw as Record<string, unknown>) } }).config;
+}
+
+/** 给「保留两份」生成不重复的标题：原名（导入版）、原名（导入版2）… */
+function uniqueImportTitle(base: string, taken: string[]): string {
+  const first = base + '（导入版）';
+  if (taken.indexOf(first) < 0) return first;
+  let n = 2;
+  while (taken.indexOf(base + '（导入版' + n + '）') >= 0) n += 1;
+  return base + '（导入版' + n + '）';
+}
+
+/** 把导入文件里的回收站条目合并进来（按 item.id 去重）。 */
+function mergeTrashRows(
+  current: { item: Snippet; deletedAt: number }[],
+  raw: unknown
+): { item: Snippet; deletedAt: number }[] {
+  if (!Array.isArray(raw)) return current;
+  const rows = current.slice();
+  raw.forEach(entry => {
+    if (!entry || typeof entry !== 'object') return;
+    const row = entry as Record<string, unknown>;
+    const item = normalizeSnippet(row.item);
+    if (rows.some(exist => exist.item.id === item.id)) return;
+    rows.push({ item, deletedAt: num(row.deletedAt, 0) });
+  });
+  return rows.sort((x, y) => x.deletedAt - y.deletedAt).slice(-50);
+}
+
 export function importPayload(data: BubblesData, text: string, mode: 'overwrite' | 'replace' | 'merge' | 'keepBoth' | 'skip' = 'overwrite'): ImportResult {
   let parsed: unknown;
   try {
@@ -693,12 +763,48 @@ export function importPayload(data: BubblesData, text: string, mode: 'overwrite'
   if (Array.isArray(parsed)) incoming = parsed;
   else if (Array.isArray(obj.snippets)) incoming = obj.snippets as unknown[];
   else if (Array.isArray(obj.items)) incoming = obj.items as unknown[];
-  if (!incoming.length) throw new Error('没有可导入的片段');
+  const hasChains = obj.chains !== undefined;
+  const hasConfig = obj.config !== undefined;
+  const hasTrash = obj.trash !== undefined;
+  if (!incoming.length && !hasChains && !hasConfig && !hasTrash && obj.usage === undefined) throw new Error('没有可导入的片段');
 
   const next = normalizeData(data);
+  const applyExtras = (target: BubblesData, mergeMode: boolean): void => {
+    if (hasChains) {
+      const incomingChains = normalizeChains(obj.chains);
+      if (!mergeMode) target.chains = incomingChains;
+      else {
+        const merged = target.chains.slice();
+        incomingChains.forEach(chain => {
+          const index = merged.findIndex(row => row.id === chain.id);
+          if (index >= 0) merged[index] = chain;
+          else merged.push(chain);
+        });
+        target.chains = merged;
+      }
+    }
+    if (hasConfig) target.config = mergeMode ? mergeConfig(target.config, obj.config) : mergeConfig(normalizeData({}).config, obj.config);
+    if (hasTrash) {
+      const rows = mergeTrashRows((target as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }).trash || [], obj.trash);
+      (target as BubblesData & { trash?: { item: Snippet; deletedAt: number }[] }).trash = rows;
+    }
+    if (obj.usage !== undefined) {
+      const incomingUsage = normalizeUsage(obj.usage);
+      if (!mergeMode) target.usage = incomingUsage;
+      else {
+        const mergedUsage: Record<string, number> = { ...(target.usage || {}) };
+        Object.keys(incomingUsage).forEach(key => {
+          mergedUsage[key] = Math.max(mergedUsage[key] || 0, incomingUsage[key]);
+        });
+        target.usage = normalizeUsage(mergedUsage);
+      }
+    }
+  };
+
   if (mode === 'overwrite' || mode === 'replace') {
-    next.snippets = incoming.map(normalizeSnippet);
-    return { data: next, added: next.snippets.length, updated: 0, skipped: 0 };
+    if (incoming.length) next.snippets = incoming.map(normalizeSnippet);
+    applyExtras(next, false);
+    return { data: next, added: incoming.length, updated: 0, skipped: 0 };
   }
 
   const existing = next.snippets.slice();
@@ -713,7 +819,7 @@ export function importPayload(data: BubblesData, text: string, mode: 'overwrite'
     }
     if (byId >= 0 && mode === 'keepBoth') {
       const titleIndex = existing.findIndex(row => row.title === item.title);
-      const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+      const copy = { ...item, id: makeId(), title: uniqueImportTitle(item.title, existing.map(row => row.title)) };
       existing.splice(titleIndex >= 0 ? titleIndex + 1 : byId + 1, 0, copy);
       added += 1;
       return;
@@ -726,7 +832,7 @@ export function importPayload(data: BubblesData, text: string, mode: 'overwrite'
     const titleIndex = existing.findIndex(row => row.title === item.title);
     if (titleIndex >= 0) {
       if (mode === 'keepBoth') {
-        const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+        const copy = { ...item, id: makeId(), title: uniqueImportTitle(item.title, existing.map(row => row.title)) };
         existing.splice(titleIndex + 1, 0, copy);
         added += 1;
       } else {
@@ -738,6 +844,7 @@ export function importPayload(data: BubblesData, text: string, mode: 'overwrite'
     added += 1;
   });
   next.snippets = existing;
+  applyExtras(next, true);
   return { data: next, added, updated, skipped };
 }
 
@@ -784,15 +891,64 @@ export function usageByDay(snippets: Snippet[], days = 7, now = Date.now()): { d
   const totals: Record<string, number> = {};
   for (const item of snippets || []) {
     if (item.lastUsedAt > 0 && item.lastUsedAt <= now) {
-      const d = new Date(item.lastUsedAt);
-      const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      const key = dayKey(item.lastUsedAt);
       totals[key] = (totals[key] || 0) + 1;
     }
   }
   for (let i = Math.max(0, days - 1); i >= 0; i--) {
-    const d = new Date(now - i * 86400000);
-    const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const key = dayKey(now - i * 86400000);
     result.push({ date: key, count: totals[key] || 0 });
+  }
+  return result;
+}
+
+/**
+ * 按日使用统计（v1.6.3）。
+ *
+ * 优先用存档里的 `usage` 计数（markUsed 每次点击都会 +1），这才是「那天点了多少次」。
+ * 旧存档没有 usage 时回落到按 lastUsedAt 估算，至少不会一片空白。
+ * @param data 存档
+ * @param days 天数（含今天）
+ * @param now 时间基准
+ */
+/**
+ * 旧存档回填按日使用计数（v1.6.4）。
+ *
+ * 1.6.3 之前只记了 usedCount + lastUsedAt，没有按日事件表，所以 7 天统计只能按
+ * 「最近一次使用日」估算。这里在启动时把已知信息一次性摊平进 usage：
+ * 每条片段的 usedCount 全部记到它的 lastUsedAt 那天。
+ *
+ * 这是「已知信息的最优还原」，不是真实逐日分布，但比一片空白或恒为 1 更接近事实；
+ * 迁移只做一次（回填后 usage 非空，不会再覆盖真实数据）。
+ * @param data 存档
+ * @returns 回填后的存档与是否发生回填
+ */
+export function backfillUsage(data: BubblesData): { data: BubblesData; filled: boolean } {
+  const next = normalizeData(data);
+  const table = next.usage || {};
+  if (Object.keys(table).length > 0) return { data: next, filled: false };
+  const seeded: Record<string, number> = {};
+  let touched = false;
+  next.snippets.forEach(item => {
+    if (!(item.lastUsedAt > 0)) return;
+    const count = item.usedCount > 0 ? item.usedCount : 1;
+    const key = dayKey(item.lastUsedAt);
+    seeded[key] = (seeded[key] || 0) + count;
+    touched = true;
+  });
+  if (!touched) return { data: next, filled: false };
+  next.usage = normalizeUsage(seeded);
+  return { data: next, filled: true };
+}
+
+export function usageByDayFromData(data: BubblesData, days = 7, now = Date.now()): { date: string; count: number }[] {
+  const normalized = normalizeData(data);
+  const table = normalized.usage || {};
+  if (Object.keys(table).length === 0) return usageByDay(normalized.snippets, days, now);
+  const result: { date: string; count: number }[] = [];
+  for (let i = Math.max(0, days - 1); i >= 0; i--) {
+    const key = dayKey(now - i * 86400000);
+    result.push({ date: key, count: table[key] || 0 });
   }
   return result;
 }
@@ -803,6 +959,29 @@ export function diffPayloads(beforeText: string, afterText: string): { added: st
   const added = b.filter(x => !a.some(y => y.id === x.id)).map(x => x.title);
   const removed = a.filter(x => !b.some(y => y.id === x.id)).map(x => x.title);
   const changed = b.filter(x => a.some(y => y.id === x.id && y.content !== x.content)).map(x => { const y = a.find(z => z.id === x.id)!; return { title: x.title, before: y.content, after: x.content }; });
+  // v1.6.3：链与设置的差异也要报，否则「导出带链、diff 看不见」名不副实。
+  const parseChains = (text: string): SnippetChain[] => { try { const obj = JSON.parse(text); return normalizeChains(Array.isArray(obj) ? [] : obj.chains); } catch { return []; } };
+  const parseConfig = (text: string): Record<string, unknown> | null => { try { const obj = JSON.parse(text); const cfg = Array.isArray(obj) ? undefined : obj.config; return cfg && typeof cfg === 'object' ? (cfg as Record<string, unknown>) : null; } catch { return null; } };
+  const chainA = parseChains(beforeText), chainB = parseChains(afterText);
+  chainB.filter(row => !chainA.some(old => old.id === row.id)).forEach(row => added.push('链：' + row.title));
+  chainA.filter(row => !chainB.some(next => next.id === row.id)).forEach(row => removed.push('链：' + row.title));
+  chainB.forEach(row => {
+    const old = chainA.find(item => item.id === row.id);
+    if (!old) return;
+    if (old.title !== row.title || JSON.stringify(old.stepIds) !== JSON.stringify(row.stepIds)) {
+      changed.push({ title: '链：' + row.title, before: old.title + '（' + old.stepIds.length + ' 步）', after: row.title + '（' + row.stepIds.length + ' 步）' });
+    }
+  });
+  const cfgA = parseConfig(beforeText), cfgB = parseConfig(afterText);
+  if (cfgA && cfgB) {
+    const keys = new Set(Object.keys(cfgA).concat(Object.keys(cfgB)));
+    keys.forEach(key => {
+      const left = JSON.stringify(cfgA[key]);
+      const right = JSON.stringify(cfgB[key]);
+      if (left === right) return;
+      changed.push({ title: '设置：' + key, before: left === undefined ? '（无）' : left, after: right === undefined ? '（无）' : right });
+    });
+  }
   return { added, removed, changed };
 }
 
@@ -1196,7 +1375,7 @@ export function exportMarkdown(data: BubblesData): string {
     groups[key].push(item);
   }
 
-  const ACTION_ZH: Record<string, string> = { copy: '复制', insert: '插入', send: '发送' };
+  const ACTION_ZH: Record<string, string> = { copy: '复制', send: '发送' };
   for (const category of Object.keys(groups)) {
     lines.push('## ' + category);
     lines.push('');
@@ -1317,7 +1496,8 @@ export function computeImportPreview(data: BubblesData, text: string, mode: 'ove
   if (Array.isArray(parsed)) incoming = parsed;
   else if (Array.isArray(obj.snippets)) incoming = obj.snippets as unknown[];
   else if (Array.isArray(obj.items)) incoming = obj.items as unknown[];
-  if (!incoming.length) throw new Error('没有可导入的片段');
+  // v1.6.2：只导链 / 只导设置的文件，片段为空也允许预览。
+  if (!incoming.length && obj.chains === undefined && obj.config === undefined && obj.trash === undefined && obj.usage === undefined) throw new Error('没有可导入的片段');
 
   const existing = mode === 'merge' || mode === 'keepBoth' || mode === 'skip' ? normalizeData(data).snippets.slice() : [];
   const added: string[] = [];
@@ -1332,7 +1512,7 @@ export function computeImportPreview(data: BubblesData, text: string, mode: 'ove
     }
     if (byId >= 0 && mode === 'keepBoth') {
       const titleIndex = existing.findIndex(row => row.title === item.title);
-      const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+      const copy = { ...item, id: makeId(), title: uniqueImportTitle(item.title, existing.map(row => row.title)) };
       added.push(copy.title);
       existing.splice(titleIndex >= 0 ? titleIndex + 1 : byId + 1, 0, copy);
       return;
@@ -1349,7 +1529,7 @@ export function computeImportPreview(data: BubblesData, text: string, mode: 'ove
     const titleIndex = existing.findIndex(row => row.title === item.title);
     if (titleIndex >= 0) {
       if (mode === 'keepBoth') {
-        const copy = { ...item, id: makeId(), title: item.title + '（导入版）' };
+        const copy = { ...item, id: makeId(), title: uniqueImportTitle(item.title, existing.map(row => row.title)) };
         added.push(copy.title);
         existing.splice(titleIndex + 1, 0, copy);
       } else {

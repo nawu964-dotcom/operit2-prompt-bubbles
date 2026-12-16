@@ -1,12 +1,9 @@
 /**
- * 片段动作执行：复制 / 插入 / 发送。
+ * 片段动作执行：复制 / 发送。
  *
- * 三个动作都有降级路径：插入通道不可用则回落剪贴板，发送无活动对话则明确报错。
+ * 发送无活动对话时明确报错，不做假成功。
  */
 import { Snippet, SnippetAction } from './core';
-
-/** IPC 频道：UI 上下文 → main 上下文暂存待插入文本。 */
-export const IPC_PENDING = 'prompt_bubbles.set_pending';
 
 /** 动作执行结果。 */
 export interface ActionResult {
@@ -90,20 +87,6 @@ export async function runAction(snippet: Snippet, chatId?: string, text?: string
       return { ok: true, message: '已复制：' + title };
     } catch (cause) {
       return { ok: false, message: '复制失败：' + (cause instanceof Error ? cause.message : String(cause)) };
-    }
-  }
-
-  if (action === 'insert') {
-    try {
-      await ToolPkg.ipc.call(IPC_PENDING, { text: body });
-      return { ok: true, message: '已暂存，60 秒内点一下输入框就会填入' };
-    } catch {
-      try {
-        await Tools.System.setClipboardText(body);
-        return { ok: true, message: '插入通道不可用，已复制：' + title };
-      } catch (cause) {
-        return { ok: false, message: '插入失败：' + (cause instanceof Error ? cause.message : String(cause)) };
-      }
     }
   }
 

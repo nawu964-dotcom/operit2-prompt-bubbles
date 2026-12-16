@@ -1,12 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.IPC_PENDING = void 0;
 exports.startNewChat = startNewChat;
 exports.currentChatId = currentChatId;
 exports.currentChatTitle = currentChatTitle;
 exports.runAction = runAction;
-/** IPC 频道：UI 上下文 → main 上下文暂存待插入文本。 */
-exports.IPC_PENDING = 'prompt_bubbles.set_pending';
 /**
  * 新建一个对话并切过去。
  * @returns 执行结果
@@ -86,21 +83,6 @@ async function runAction(snippet, chatId, text) {
         }
         catch (cause) {
             return { ok: false, message: '复制失败：' + (cause instanceof Error ? cause.message : String(cause)) };
-        }
-    }
-    if (action === 'insert') {
-        try {
-            await ToolPkg.ipc.call(exports.IPC_PENDING, { text: body });
-            return { ok: true, message: '已暂存，60 秒内点一下输入框就会填入' };
-        }
-        catch {
-            try {
-                await Tools.System.setClipboardText(body);
-                return { ok: true, message: '插入通道不可用，已复制：' + title };
-            }
-            catch (cause) {
-                return { ok: false, message: '插入失败：' + (cause instanceof Error ? cause.message : String(cause)) };
-            }
         }
     }
     const target = String(chatId || '').trim() || (await currentChatId());
