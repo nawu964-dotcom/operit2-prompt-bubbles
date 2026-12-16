@@ -5,6 +5,11 @@
 
 版本号三处一致：`manifest.json` 的 `version` ＝ git tag `v<version>` ＝ Release 附件名 `<包名>-<version>.toolpkg`。
 
+## [1.6.7] - 2026-12-16
+
+### Changed
+- 仅升版本号，代码与 1.6.6 / 1.6.5 完全一致（无功能、无行为变更）。用于重新走一次市场发布流程。
+
 ## [1.6.6] - 2026-12-16
 
 ### Changed
