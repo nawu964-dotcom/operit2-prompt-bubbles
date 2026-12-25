@@ -10,7 +10,7 @@ const ai = require('../dist-test/ai.js');
 test('内置片段与默认配置可用', () => {
   const data = core.defaultData();
   assert.ok(data.snippets.length >= 5, '内置片段应至少 5 条');
-  assert.strictEqual(data.config.mode, 'page');
+  assert.strictEqual(data.config.mode, 'composer');
   assert.strictEqual(data.config.keepPinnedFirst, true);
   assert.ok(data.snippets.every(s => s.title && s.id));
 });

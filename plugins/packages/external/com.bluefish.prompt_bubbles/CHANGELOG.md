@@ -5,6 +5,12 @@
 
 版本号三处一致：`manifest.json` 的 `version` ＝ git tag `v<version>` ＝ Release 附件名 `<包名>-<version>.toolpkg`。
 
+## [1.6.8] - 2026-12-25
+
+### Changed
+- `api_version` 升到最新 `2.0.1`（manifest.json / package.json），代码未做任何其他改动，只按新 API 版本重新声明。
+- 首次安装的默认呈现方式由「仅页面」改为「仅聊天内嵌」（`defaultConfig().mode` 与未知 mode 回落值都改为 `composer`）。已有存档里用户自己选过的 mode 保持不变。
+
 ## [1.6.7] - 2026-12-16
 
 ### Changed

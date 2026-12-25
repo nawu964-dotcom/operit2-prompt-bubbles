@@ -1,6 +1,6 @@
 # 实测结论 · 提示词气泡 v1.0.0
 
-日期：2026-12-03　设备：vivo V1986A / Android 12　宿主：Operit2（ToolPkg API 2.0.0）
+日期：2026-12-03　设备：vivo V1986A / Android 12　宿主：Operit2（ToolPkg API 2.0.1）
 
 ## 测试手段
 

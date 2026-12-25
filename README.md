@@ -5,13 +5,13 @@
 聊天输入框上方常驻一排气泡，点一下即复制 / 直接发送；也能从侧边栏打开管理页统一维护。
 不用每次翻聊天记录找模板，也不用反复手打长指令。
 
-> Operit2 插件 · `com.bluefish.prompt_bubbles` · ToolPkg API 2.0.0 · MIT
+> Operit2 插件 · `com.bluefish.prompt_bubbles` · ToolPkg API 2.0.1 · MIT
 
 ---
 
 ## 下载
 
-- **最新版 [v1.6.7](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.7/com.bluefish.prompt_bubbles-1.6.7.toolpkg)** — `com.bluefish.prompt_bubbles-1.6.7.toolpkg`
+- **最新版 [v1.6.8](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.8/com.bluefish.prompt_bubbles-1.6.8.toolpkg)** — `com.bluefish.prompt_bubbles-1.6.8.toolpkg`
 - 全部版本：[Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases)
 
 SHA256 与字节数写在对应 Release 说明里（包内含 README，先写死哈希会自相矛盾）。
@@ -50,6 +50,13 @@ SHA256 与字节数写在对应 Release 说明里（包内含 README，先写死
 - **另存为新片段**（v1.6.0）：长按气泡直接生成「（副本）」，不用进编辑页。
 - **`/bubbles diff <A> <B>`**（v1.6.0）：比较两份备份里的片段（标题 + 正文），列出新增 / 删除 / 变更；链与设置的差异暂不支持。
 - **分类、置顶、手动排序、实时搜索、JSON 导入导出**。
+
+## v1.6.8 更新内容
+
+### 变更
+
+1. **API 版本升到最新 2.0.1**：`manifest.json` 与 `package.json` 的 `api_version` 从 `2.0.0` 改为 `2.0.1`，业务代码零改动。
+2. **新装默认呈现方式改成「仅聊天内嵌」**：首次安装（或旧存档缺 mode）默认气泡条贴在聊天输入框上方；已有存档里自己选过的呈现方式不受影响。
 
 ## v1.6.7 更新内容
 

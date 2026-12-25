@@ -2,6 +2,15 @@
 
 版本号与 `prompt_bubbles/manifest.json` 的 `version` / `version_name` 保持一致。
 
+## 1.6.8 — 2026-12-25
+
+详细条目见 [插件内 CHANGELOG](plugins/packages/external/com.bluefish.prompt_bubbles/CHANGELOG.md)。
+
+### 变更
+
+- `api_version` 从 `2.0.0` 升到最新 `2.0.1`（manifest.json / package.json），业务代码零改动。
+- 新装默认呈现方式由「仅页面」改为「仅聊天内嵌」（`defaultConfig().mode` 与未知 mode 回落值均改为 `composer`）。
+
 ## 1.5.0 — 2026-12-14
 
 详细条目见 [插件内 CHANGELOG](plugins/packages/external/com.bluefish.prompt_bubbles/CHANGELOG.md)。

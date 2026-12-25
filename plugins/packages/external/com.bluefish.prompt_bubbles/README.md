@@ -77,7 +77,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.7/com.bluefish.prompt_bubbles-1.6.7.toolpkg) 下载 `com.bluefish.prompt_bubbles-1.6.7.toolpkg`。
+1. 从 [Releases](https://github.com/nawu964-dotcom/operit2-prompt-bubbles/releases/download/v1.6.8/com.bluefish.prompt_bubbles-1.6.8.toolpkg) 下载 `com.bluefish.prompt_bubbles-1.6.8.toolpkg`。
 2. Operit → 插件管理 → 导入包 → 选择该文件。
 3. 启用后侧边栏与工具箱会出现「提示词气泡」入口（没出现就重启一次 Operit）。
 
@@ -90,8 +90,8 @@
 | 选项 | 效果 |
 | --- | --- |
 | 仅页面 | 只有侧边栏入口，输入框上方不显示气泡条 |
-| 仅聊天内嵌 | 气泡条贴在输入框上方，不进页面也能用 |
-| 页面 + 内嵌 | 两者都在（默认推荐） |
+| 仅聊天内嵌 | 气泡条贴在输入框上方，不进页面也能用（新装默认） |
+| 页面 + 内嵌 | 两者都在（想同时用页面时选这个） |
 
 也可以用命令切换：
 
@@ -139,7 +139,7 @@
 本插件所有图标只用 Material PascalCase 名、容器子节点一律走 `content` 数组——这两条是最容易导致整个渲染树丢失的原因。若你二次开发后白屏，先查这两处。
 
 **Q：能装在其他 Operit 版本上吗？**
-需要支持 ToolPkg API `2.0.0` 与 `registerChatComposerSlot` 的 Operit2。
+需要支持 ToolPkg API `2.0.1` 与 `registerChatComposerSlot` 的 Operit2。
 
 ## 开发
 

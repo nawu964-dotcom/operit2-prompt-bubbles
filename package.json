@@ -1,6 +1,6 @@
 {
   "name": "operit-prompt-bubbles",
-  "version": "1.6.7",
+  "version": "1.6.8",
   "private": true,
   "description": "把常用提示词存成气泡，点一下就用。Operit ToolPkg 插件（页面 + 聊天输入框上方内嵌）。",
   "keywords": [
@@ -23,9 +23,9 @@
   },
   "operit": {
     "toolpkg_id": "com.bluefish.prompt_bubbles",
-    "api_version": "2.0.0",
+    "api_version": "2.0.1",
     "schema_version": 1,
-    "artifact": "artifacts/com.bluefish.prompt_bubbles-1.6.7.toolpkg"
+    "artifact": "artifacts/com.bluefish.prompt_bubbles-1.6.8.toolpkg"
   },
   "scripts": {
     "build": "python3 build_toolpkg.py",

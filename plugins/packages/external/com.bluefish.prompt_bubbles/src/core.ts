@@ -163,7 +163,7 @@ export const LEGACY_MODE_MAP: Record<string, PresentMode> = {
 /** 默认配置。 */
 export function defaultConfig(): BubblesConfig {
   return {
-    mode: 'page',
+    mode: 'composer',
     keepPinnedFirst: true,
     composerLimit: 8,
     showToast: true,
@@ -403,7 +403,7 @@ export function normalizeData(raw: unknown): BubblesData {
   const rawConfig = (src.config && typeof src.config === 'object' ? src.config : {}) as Record<string, unknown>;
   const rawMode = str(rawConfig.mode);
   const known = MODES.some(m => m.id === rawMode);
-  const migrated: PresentMode = known ? (rawMode as PresentMode) : LEGACY_MODE_MAP[rawMode] ?? 'page';
+  const migrated: PresentMode = known ? (rawMode as PresentMode) : LEGACY_MODE_MAP[rawMode] ?? 'composer';
 
   const rawSort = str(rawConfig.sortMode);
   const sortMode: SortMode = rawSort === 'recent' ? 'recent' : 'manual';

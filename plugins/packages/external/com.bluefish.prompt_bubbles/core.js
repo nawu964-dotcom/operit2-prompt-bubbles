@@ -116,7 +116,7 @@ exports.LEGACY_MODE_MAP = {
 /** 默认配置。 */
 function defaultConfig() {
     return {
-        mode: 'page',
+        mode: 'composer',
         keepPinnedFirst: true,
         composerLimit: 8,
         showToast: true,
@@ -352,7 +352,7 @@ function normalizeData(raw) {
     const rawConfig = (src.config && typeof src.config === 'object' ? src.config : {});
     const rawMode = str(rawConfig.mode);
     const known = exports.MODES.some(m => m.id === rawMode);
-    const migrated = known ? rawMode : exports.LEGACY_MODE_MAP[rawMode] ?? 'page';
+    const migrated = known ? rawMode : exports.LEGACY_MODE_MAP[rawMode] ?? 'composer';
     const rawSort = str(rawConfig.sortMode);
     const sortMode = rawSort === 'recent' ? 'recent' : 'manual';
     const rawLen = str(rawConfig.aiLength);
